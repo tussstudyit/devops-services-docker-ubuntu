@@ -50,6 +50,9 @@ services:
 networks:
   devops_net:
     driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/16
 
 volumes:
   mysql_data:
