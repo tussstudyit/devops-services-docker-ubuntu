@@ -113,7 +113,7 @@ app.get('/login', (req, res) => {
                     </div>
 
                     <button type="submit" 
-                        class="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-2.5 rounded-xl text-sm transition-all shadow-md shadow-emerald-600/20">
+                        class="w-full bg-purple-600 hover:bg-emerald-700 text-white font-bold py-2.5 rounded-xl text-sm transition-all shadow-md shadow-emerald-600/20">
                         Đăng nhập ngay
                     </button>
                 </form>
