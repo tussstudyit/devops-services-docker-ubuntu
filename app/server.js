@@ -41,9 +41,11 @@ function authMiddleware(req, res, next) {
         req.user = null;
         return next();
     }
-    db.query('SELECT id, email, full_name, avatar_url, bio, status FROM users WHERE id = ?', [userId], (err, results) => {
+    db.query('SELECT id, email, full_name, avatar_url, bio, status, sound_enabled, title_badge, enter_to_send, show_online, show_seen, who_can_message, who_can_add_friend, theme_mode, accent_color, font_size FROM users WHERE id = ?', [userId], (err, results) => {
         if (!err && results.length > 0) {
             req.user = results[0];
+            // Cập nhật "lần hoạt động cuối" (tối đa 10 giây/lần) để hiện trạng thái Đang hoạt động
+            db.query('UPDATE users SET last_seen = NOW() WHERE id = ? AND (last_seen IS NULL OR last_seen < NOW() - INTERVAL 10 SECOND)', [results[0].id], () => {});
         } else {
             req.user = null;
         }
@@ -52,6 +54,11 @@ function authMiddleware(req, res, next) {
 }
 
 app.use(authMiddleware);
+
+// Các tính năng mở rộng: cài đặt, chặn, quyền riêng tư, quản lý nhóm, tin chưa đọc...
+const { runMigrations } = require('./migrations');
+const features = require('./settings')(app, db, { APP_VERSION });
+const { esc } = features;
 
 // ==================== AUTHENTICATION (GMAIL) ====================
 
@@ -70,6 +77,7 @@ app.get('/login', (req, res) => {
             <meta name="viewport" content="width=device-width, initial-scale=1.0">
             <title>GreenChat - Đăng nhập tài khoản</title>
             <script src="https://cdn.tailwindcss.com"></script>
+            ${features.themeHead(null)}
             <link href="https://fonts.googleapis.com/css2?family=Segoe+UI:wght@400;600;700&display=swap" rel="stylesheet">
             <style>
                 body { font-family: 'Segoe UI', system-ui, -apple-system, sans-serif; background-color: #ecfdf5; }
@@ -240,6 +248,7 @@ app.get('/friends', (req, res) => {
                     <meta name="viewport" content="width=device-width, initial-scale=1.0">
                     <title>GreenChat - Quản lý Bạn bè & Kết bạn</title>
                     <script src="https://cdn.tailwindcss.com"></script>
+                    ${features.themeHead(req.user)}
                     <link href="https://fonts.googleapis.com/css2?family=Segoe+UI:wght@400;600;700&display=swap" rel="stylesheet">
                     <style>
                         body { font-family: 'Segoe UI', system-ui, -apple-system, sans-serif; background-color: #f0fdf4; }
@@ -261,6 +270,10 @@ app.get('/friends', (req, res) => {
                                 <span class="text-lg">👥</span>
                                 <span class="text-[9px] font-semibold">Bạn bè</span>
                             </a>
+                        <a href="/settings" class="w-11 h-11 rounded-xl hover:bg-white/10 text-white/80 flex flex-col items-center justify-center text-sm transition-all" title="Cài đặt">
+                            <span class="text-lg">⚙️</span>
+                            <span class="text-[9px] font-semibold">Cài đặt</span>
+                        </a>
                         </div>
 
                         <div class="flex flex-col items-center gap-4">
@@ -279,10 +292,10 @@ app.get('/friends', (req, res) => {
                             <!-- Header thông tin -->
                             <div class="bg-white p-5 rounded-2xl border border-emerald-100 shadow-xs flex items-center justify-between">
                                 <div class="flex items-center gap-3">
-                                    <img src="${req.user.avatar_url}" class="w-12 h-12 rounded-full object-cover ring-2 ring-emerald-600">
+                                    <img src="${esc(req.user.avatar_url)}" class="w-12 h-12 rounded-full object-cover ring-2 ring-emerald-600">
                                     <div>
                                         <h2 class="text-xl font-bold text-slate-800">Quản lý Bạn bè & Thêm bạn qua Gmail</h2>
-                                        <p class="text-xs text-slate-500">Đang đăng nhập: <b>${req.user.full_name}</b> (${req.user.email})</p>
+                                        <p class="text-xs text-slate-500">Đang đăng nhập: <b>${esc(req.user.full_name)}</b> (${esc(req.user.email)})</p>
                                     </div>
                                 </div>
                                 <a href="/" class="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs px-4 py-2.5 rounded-xl transition-colors shadow-sm flex items-center gap-1.5">
@@ -302,6 +315,30 @@ app.get('/friends', (req, res) => {
                                 </div>
                             ` : ''}
 
+                            ${alertMsg === 'blocked' ? `
+                                <div class="p-4 bg-amber-100 border border-amber-200 text-amber-800 font-bold text-xs rounded-xl shadow-xs">
+                                    🚫 Đã chặn người dùng này (đồng thời hủy kết bạn).
+                                </div>
+                            ` : ''}
+
+                            ${alertMsg === 'unblocked' ? `
+                                <div class="p-4 bg-emerald-100 border border-emerald-200 text-emerald-800 font-bold text-xs rounded-xl shadow-xs">
+                                    ✓ Đã bỏ chặn người dùng này.
+                                </div>
+                            ` : ''}
+
+                            ${alertMsg === 'cannot_add' ? `
+                                <div class="p-4 bg-rose-100 border border-rose-200 text-rose-800 font-bold text-xs rounded-xl shadow-xs">
+                                    Không thể kết bạn với người này (bị chặn hoặc người này không nhận lời mời kết bạn).
+                                </div>
+                            ` : ''}
+
+                            ${alertMsg === 'cannot_message' ? `
+                                <div class="p-4 bg-rose-100 border border-rose-200 text-rose-800 font-bold text-xs rounded-xl shadow-xs">
+                                    Không thể nhắn tin cho người này (bị chặn hoặc người này chỉ nhận tin nhắn từ bạn bè).
+                                </div>
+                            ` : ''}
+
                             <!-- KHUNG TÌM KIẾM BẠN BÈ QUA GMAIL -->
                             <div class="bg-white p-6 rounded-2xl border border-emerald-100 shadow-sm space-y-4">
                                 <h3 class="text-sm font-bold text-emerald-800 uppercase tracking-wider flex items-center gap-2">
@@ -309,7 +346,7 @@ app.get('/friends', (req, res) => {
                                 </h3>
 
                                 <form method="GET" action="/friends" class="flex gap-2">
-                                    <input type="text" name="search" value="${searchQuery}" 
+                                    <input type="text" name="search" value="${esc(searchQuery)}" 
                                         placeholder="Nhập địa chỉ Gmail cần tìm (ví dụ: nhan@gmail.com hoặc dang.2006.qt@gmail.com)..." required
                                         class="flex-1 text-sm px-4 py-3 bg-emerald-50/40 border border-emerald-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:bg-white text-slate-900 transition-all">
                                     <button type="submit" 
@@ -323,44 +360,63 @@ app.get('/friends', (req, res) => {
                                     ${searchQuery ? (
                                         searchResults && searchResults.length > 0 ? `
                                             <div class="space-y-3">
-                                                <p class="text-xs text-slate-500 font-semibold">Kết quả tìm kiếm cho: <b>"${searchQuery}"</b> (${searchResults.length} người)</p>
+                                                <p class="text-xs text-slate-500 font-semibold">Kết quả tìm kiếm cho: <b>"${esc(searchQuery)}"</b> (${searchResults.length} người)</p>
                                                 ${searchResults.map(u => `
                                                     <div class="flex items-center justify-between p-4 bg-emerald-50/40 rounded-xl border border-emerald-200 shadow-2xs">
                                                         <div class="flex items-center gap-3.5">
-                                                            <img src="${u.avatar_url}" class="w-12 h-12 rounded-full object-cover ring-2 ring-emerald-600">
+                                                            <img src="${esc(u.avatar_url)}" class="w-12 h-12 rounded-full object-cover ring-2 ring-emerald-600">
                                                             <div>
-                                                                <span class="font-bold text-sm text-slate-800 block">${u.full_name}</span>
-                                                                <span class="text-xs text-slate-500 block">${u.email}</span>
+                                                                <span class="font-bold text-sm text-slate-800 block">${esc(u.full_name)}</span>
+                                                                <span class="text-xs text-slate-500 block">${esc(u.email)}</span>
                                                             </div>
                                                         </div>
                                                         <div class="flex items-center gap-2">
-                                                            ${!u.is_friend ? `
-                                                                <form method="POST" action="/friends/add" class="m-0">
-                                                                    <input type="hidden" name="friend_id" value="${u.id}">
-                                                                    <input type="hidden" name="search" value="${searchQuery}">
-                                                                    <button type="submit" class="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs px-4 py-2 rounded-xl transition-colors shadow-xs">
-                                                                        ➕ Kết bạn
-                                                                    </button>
+                                                            ${u.is_blocked ? `
+                                                                <span class="text-xs text-rose-700 font-bold bg-rose-100 px-3 py-1.5 rounded-xl">🚫 Đã chặn</span>
+                                                                <form method="POST" action="/blocks/remove" class="m-0">
+                                                                    <input type="hidden" name="user_id" value="${u.id}">
+                                                                    <input type="hidden" name="back" value="/friends?search=${encodeURIComponent(searchQuery)}">
+                                                                    <button type="submit" class="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs px-4 py-2 rounded-xl transition-colors shadow-xs cursor-pointer">Bỏ chặn</button>
                                                                 </form>
                                                             ` : `
-                                                                <span class="text-xs text-emerald-700 font-bold bg-emerald-100 px-3 py-1.5 rounded-xl">
-                                                                    ✓ Đã là bạn bè
-                                                                </span>
+                                                                ${!u.is_friend ? (u.who_can_add_friend === 'nobody' ? `
+                                                                    <span class="text-xs text-slate-500 font-bold bg-slate-100 px-3 py-1.5 rounded-xl">Không nhận lời mời</span>
+                                                                ` : `
+                                                                    <form method="POST" action="/friends/add" class="m-0">
+                                                                        <input type="hidden" name="friend_id" value="${u.id}">
+                                                                        <input type="hidden" name="search" value="${esc(searchQuery)}">
+                                                                        <button type="submit" class="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs px-4 py-2 rounded-xl transition-colors shadow-xs cursor-pointer">
+                                                                            ➕ Kết bạn
+                                                                        </button>
+                                                                    </form>
+                                                                `) : `
+                                                                    <span class="text-xs text-emerald-700 font-bold bg-emerald-100 px-3 py-1.5 rounded-xl">
+                                                                        ✓ Đã là bạn bè
+                                                                    </span>
+                                                                `}
+
+                                                                ${(u.is_friend || u.who_can_message !== 'friends') ? `
+                                                                    <form method="POST" action="/chat/start" class="m-0">
+                                                                        <input type="hidden" name="user_id" value="${u.id}">
+                                                                        <button type="submit" class="bg-slate-800 hover:bg-slate-900 text-white font-bold text-xs px-4 py-2 rounded-xl transition-colors shadow-xs cursor-pointer">
+                                                                            💬 Nhắn tin
+                                                                        </button>
+                                                                    </form>
+                                                                ` : ''}
+
+                                                                <form method="POST" action="/blocks/add" class="m-0" onsubmit="return confirm('Chặn người này?');">
+                                                                    <input type="hidden" name="user_id" value="${u.id}">
+                                                                    <input type="hidden" name="back" value="/friends?search=${encodeURIComponent(searchQuery)}">
+                                                                    <button type="submit" class="text-rose-500 hover:bg-rose-50 text-xs px-2 py-2 rounded-xl font-semibold cursor-pointer" title="Chặn người này">🚫</button>
+                                                                </form>
                                                             `}
-                                                            
-                                                            <form method="POST" action="/chat/start" class="m-0">
-                                                                <input type="hidden" name="user_id" value="${u.id}">
-                                                                <button type="submit" class="bg-slate-800 hover:bg-slate-900 text-white font-bold text-xs px-4 py-2 rounded-xl transition-colors shadow-xs">
-                                                                    💬 Nhắn tin
-                                                                </button>
-                                                            </form>
                                                         </div>
                                                     </div>
                                                 `).join('')}
                                             </div>
                                         ` : `
                                             <div class="p-4 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-800">
-                                                Không tìm thấy tài khoản nào khớp với Gmail: <b>${searchQuery}</b>. Vui lòng kiểm tra lại chính tả!
+                                                Không tìm thấy tài khoản nào khớp với Gmail: <b>${esc(searchQuery)}</b>. Vui lòng kiểm tra lại chính tả!
                                             </div>
                                         `
                                     ) : `
@@ -381,10 +437,10 @@ app.get('/friends', (req, res) => {
                                     ${friends && friends.length > 0 ? friends.map(f => `
                                         <div class="flex items-center justify-between p-3.5 bg-emerald-50/30 rounded-xl border border-emerald-100">
                                             <div class="flex items-center gap-3 min-w-0">
-                                                <img src="${f.avatar_url}" class="w-11 h-11 rounded-full object-cover ring-2 ring-emerald-600">
+                                                <img src="${esc(f.avatar_url)}" class="w-11 h-11 rounded-full object-cover ring-2 ring-emerald-600">
                                                 <div class="min-w-0">
-                                                    <span class="font-bold text-xs text-slate-800 block truncate">${f.full_name}</span>
-                                                    <span class="text-[11px] text-slate-500 block truncate">${f.email}</span>
+                                                    <span class="font-bold text-xs text-slate-800 block truncate">${esc(f.full_name)}</span>
+                                                    <span class="text-[11px] text-slate-500 block truncate">${esc(f.email)}</span>
                                                 </div>
                                             </div>
                                             <div class="flex items-center gap-2">
@@ -398,6 +454,13 @@ app.get('/friends', (req, res) => {
                                                     <input type="hidden" name="friend_id" value="${f.id}">
                                                     <button type="submit" class="text-rose-500 hover:bg-rose-50 text-xs px-2 py-1.5 rounded-lg font-semibold" title="Hủy kết bạn">
                                                         ✕
+                                                    </button>
+                                                </form>
+                                                <form method="POST" action="/blocks/add" onsubmit="return confirm('Chặn người này? Hai bạn sẽ bị hủy kết bạn và không thể nhắn tin cho nhau.');" class="m-0">
+                                                    <input type="hidden" name="user_id" value="${f.id}">
+                                                    <input type="hidden" name="back" value="/friends">
+                                                    <button type="submit" class="text-slate-400 hover:bg-rose-50 hover:text-rose-600 text-xs px-2 py-1.5 rounded-lg font-semibold cursor-pointer" title="Chặn người này">
+                                                        🚫
                                                     </button>
                                                 </form>
                                             </div>
@@ -420,15 +483,19 @@ app.get('/friends', (req, res) => {
         };
 
         if (searchQuery) {
+            // Ẩn những người đã chặn mình; đánh dấu những người mình đã chặn
             const searchSql = `
-                SELECT u.id, u.email, u.full_name, u.avatar_url,
-                       IF(f.id IS NOT NULL, 1, 0) AS is_friend
+                SELECT u.id, u.email, u.full_name, u.avatar_url, u.who_can_add_friend, u.who_can_message,
+                       IF(f.id IS NOT NULL, 1, 0) AS is_friend,
+                       IF(bk.id IS NOT NULL, 1, 0) AS is_blocked
                 FROM users u
                 LEFT JOIN friendships f ON (f.user_id = ? AND f.friend_id = u.id)
+                LEFT JOIN blocks bk ON (bk.blocker_id = ? AND bk.blocked_id = u.id)
                 WHERE (u.email LIKE ? OR u.full_name LIKE ?) AND u.id != ?
+                  AND NOT EXISTS (SELECT 1 FROM blocks bb WHERE bb.blocker_id = u.id AND bb.blocked_id = ?)
                 LIMIT 10
             `;
-            db.query(searchSql, [req.user.id, `%${searchQuery}%`, `%${searchQuery}%`, req.user.id], (err, users) => {
+            db.query(searchSql, [req.user.id, req.user.id, `%${esc(searchQuery)}%`, `%${esc(searchQuery)}%`, req.user.id, req.user.id], (err, users) => {
                 renderPage(users || []);
             });
         } else {
@@ -460,12 +527,21 @@ function getOrCreateDirectConversation(userId1, userId2, callback) {
 }
 
 // Xử lý Thêm bạn (POST)
-app.post('/friends/add', (req, res) => {
+app.post('/friends/add', async (req, res) => {
     if (!req.user) return res.redirect('/login');
     const friendId = parseInt(req.body.friend_id);
     const search = req.body.search || '';
 
     if (!friendId || friendId === req.user.id) {
+        return res.redirect('/friends');
+    }
+
+    try {
+        // Bị chặn, hoặc người kia đặt "không ai được kết bạn"
+        if (!(await features.canAddFriend(req.user.id, friendId))) {
+            return res.redirect('/friends?search=' + encodeURIComponent(search) + '&msg=cannot_add');
+        }
+    } catch (e) {
         return res.redirect('/friends');
     }
 
@@ -489,11 +565,28 @@ app.post('/friends/remove', (req, res) => {
     });
 });
 
+// Tìm cuộc trò chuyện 1-1 đã có giữa 2 người (trả về 0 nếu chưa có)
+function findDirectConversation(userId1, userId2) {
+    const sql = "SELECT c.id FROM conversations c JOIN conversation_members cm1 ON c.id = cm1.conversation_id AND cm1.user_id = ? JOIN conversation_members cm2 ON c.id = cm2.conversation_id AND cm2.user_id = ? WHERE c.type = 'direct' LIMIT 1";
+    return features.q(sql, [userId1, userId2]).then(rows => (rows.length ? rows[0].id : 0));
+}
+
 // Bắt đầu chat 1-1 và chuyển sang màn hình Chat
-app.post('/chat/start', (req, res) => {
+app.post('/chat/start', async (req, res) => {
     if (!req.user) return res.redirect('/login');
     const targetUserId = parseInt(req.body.user_id);
     if (!targetUserId || targetUserId === req.user.id) return res.redirect('/');
+
+    try {
+        // Đã có hội thoại -> mở lại. Chưa có -> kiểm tra chặn / quyền riêng tư rồi mới tạo
+        const existing = await findDirectConversation(req.user.id, targetUserId);
+        if (existing) return res.redirect('/?conv=' + existing);
+        if (!(await features.canStartDirect(req.user.id, targetUserId))) {
+            return res.redirect('/friends?msg=cannot_message');
+        }
+    } catch (e) {
+        return res.redirect('/');
+    }
 
     getOrCreateDirectConversation(req.user.id, targetUserId, (err, convId) => {
         if (err || !convId) return res.redirect('/');
@@ -501,36 +594,43 @@ app.post('/chat/start', (req, res) => {
     });
 });
 
-// Tạo nhóm chat mới
-app.post('/groups/create', (req, res) => {
+// Tạo nhóm chat mới (người tạo là admin; chỉ thêm được bạn bè chưa bị chặn)
+app.post('/groups/create', async (req, res) => {
     if (!req.user) return res.redirect('/login');
-    const title = (req.body.title || '').trim();
+    const title = (req.body.title || '').trim().slice(0, 100);
     if (!title) return res.redirect('/');
 
     let members = req.body.members || [];
     if (!Array.isArray(members)) {
         members = [members];
     }
-    const memberIds = members.map(m => parseInt(m)).filter(id => id && id !== req.user.id);
+    const wanted = [...new Set(members.map(m => parseInt(m)).filter(id => id && id !== req.user.id))];
 
-    db.query('INSERT INTO conversations (type, title, created_by) VALUES ("group", ?, ?)', [title, req.user.id], (err, convRes) => {
-        if (err) return res.redirect('/');
-        const convId = convRes.insertId;
+    try {
+        let memberIds = [];
+        if (wanted.length) {
+            const rows = await features.q(
+                `SELECT f.friend_id FROM friendships f
+                 WHERE f.user_id = ? AND f.friend_id IN (?)
+                   AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.blocker_id = f.user_id AND b.blocked_id = f.friend_id)
+                                                              OR (b.blocker_id = f.friend_id AND b.blocked_id = f.user_id))`,
+                [req.user.id, wanted]);
+            memberIds = rows.map(r => r.friend_id);
+        }
 
-        const inserts = [[convId, req.user.id]];
-        memberIds.forEach(id => inserts.push([convId, id]));
-
-        const placeholders = inserts.map(() => '(?, ?)').join(', ');
-        const flatParams = inserts.reduce((acc, curr) => acc.concat(curr), []);
-
-        db.query(`INSERT INTO conversation_members (conversation_id, user_id) VALUES ${placeholders}`, flatParams, () => {
-            res.redirect('/?conv=' + convId);
-        });
-    });
+        const conv = await features.q("INSERT INTO conversations (type, title, created_by) VALUES ('group', ?, ?)", [title, req.user.id]);
+        const convId = conv.insertId;
+        const rows = [[convId, req.user.id, 'admin']].concat(memberIds.map(id => [convId, id, 'member']));
+        await features.q('INSERT INTO conversation_members (conversation_id, user_id, role) VALUES ?', [rows]);
+        res.redirect('/?conv=' + convId);
+    } catch (e) {
+        console.error(e);
+        res.redirect('/');
+    }
 });
 
 // Gửi tin nhắn qua Standard HTTP POST (Đảm bảo 100% gửi được dù trình duyệt có bật JS hay không)
-app.post('/chat/send', (req, res) => {
+app.post('/chat/send', async (req, res) => {
     if (!req.user) return res.redirect('/login');
     const convId = parseInt(req.body.conversation_id);
     const content = (req.body.content || '').trim();
@@ -540,13 +640,13 @@ app.post('/chat/send', (req, res) => {
         return res.redirect(convId ? '/?conv=' + convId : '/');
     }
 
-    db.query(
-        'INSERT INTO messages (conversation_id, sender_id, content, image_url) VALUES (?, ?, ?, ?)',
-        [convId, req.user.id, content, image_url],
-        () => {
-            res.redirect('/?conv=' + convId);
-        }
-    );
+    try {
+        const r = await features.sendMessage(req.user.id, convId, content, image_url);
+        if (r.status !== 200) return res.redirect('/?conv=' + convId + '&notice=cannot_send');
+    } catch (e) {
+        console.error(e);
+    }
+    res.redirect('/?conv=' + convId);
 });
 
 // ==================== MAIN CHAT VIEW (GET /) ====================
@@ -555,11 +655,15 @@ app.get('/', (req, res) => {
     if (!req.user) return res.redirect('/login');
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
 
-    // 1. Lấy danh sách cuộc trò chuyện
+    // 1. Lấy danh sách cuộc trò chuyện (kèm ghim / tắt thông báo / lưu trữ và số tin chưa đọc)
     const convSql = `
-        SELECT c.id, c.type, c.title, c.created_at,
+        SELECT c.id, c.type, c.title, c.avatar_url AS group_avatar, c.created_at,
+               cm.muted, cm.pinned, cm.archived,
                (SELECT content FROM messages WHERE conversation_id = c.id ORDER BY id DESC LIMIT 1) AS last_message,
                (SELECT created_at FROM messages WHERE conversation_id = c.id ORDER BY id DESC LIMIT 1) AS last_message_time,
+               (SELECT COUNT(*) FROM messages mm
+                 WHERE mm.conversation_id = c.id AND mm.id > cm.last_read_message_id AND mm.sender_id != ?
+                   AND mm.sender_id NOT IN (SELECT blocked_id FROM blocks WHERE blocker_id = ?)) AS unread,
                u.full_name AS direct_user_name,
                u.avatar_url AS direct_user_avatar,
                u.email AS direct_user_email
@@ -567,7 +671,7 @@ app.get('/', (req, res) => {
         JOIN conversation_members cm ON c.id = cm.conversation_id AND cm.user_id = ?
         LEFT JOIN conversation_members cm_other ON c.id = cm_other.conversation_id AND cm_other.user_id != ? AND c.type = 'direct'
         LEFT JOIN users u ON cm_other.user_id = u.id
-        ORDER BY COALESCE(last_message_time, c.created_at) DESC
+        ORDER BY cm.pinned DESC, COALESCE(last_message_time, c.created_at) DESC
     `;
 
     // 2. Lấy danh sách bạn bè
@@ -579,50 +683,79 @@ app.get('/', (req, res) => {
         ORDER BY u.full_name ASC
     `;
 
-    db.query(convSql, [req.user.id, req.user.id], (err, conversations) => {
-        const convList = conversations || [];
+    const msgSql = `
+        SELECT m.id, m.content, m.image_url, m.created_at, m.sender_id,
+               u.full_name AS sender_name, u.avatar_url AS sender_avatar
+        FROM messages m
+        JOIN users u ON m.sender_id = u.id
+        WHERE m.conversation_id = ?
+        ORDER BY m.id ASC
+    `;
 
-        db.query(friendsSql, [req.user.id], (err2, friends) => {
-            const friendList = friends || [];
+    const membersSql = `
+        SELECT u.id, u.full_name, u.email, u.avatar_url, cm.role
+        FROM conversation_members cm
+        JOIN users u ON u.id = cm.user_id
+        WHERE cm.conversation_id = ?
+        ORDER BY (cm.role = 'admin') DESC, cm.joined_at ASC, cm.id ASC
+    `;
+
+    (async () => {
+        try {
+            const uid = req.user.id;
+            const convList = await features.q(convSql, [uid, uid, uid, uid]);
+            const friendList = await features.q(friendsSql, [uid]);
+            const mainList = convList.filter(c => !c.archived);
 
             // Xác định conversation đang kích hoạt
-            let reqConvId = parseInt(req.query.conv) || 0;
-            let activeConv = null;
-
-            if (reqConvId) {
-                activeConv = convList.find(c => c.id === reqConvId);
+            const reqConvId = parseInt(req.query.conv) || 0;
+            let activeConv = reqConvId ? convList.find(c => c.id === reqConvId) : null;
+            if (!activeConv && mainList.length > 0) {
+                activeConv = mainList[0];
             }
-            if (!activeConv && convList.length > 0) {
-                activeConv = convList[0];
-            }
-
-            const activeConvId = activeConv ? activeConv.id : 0;
 
             // Nếu có active conversation -> lấy luôn tin nhắn ban đầu để render SSR ngay lập tức
-            if (activeConvId) {
-                const msgSql = `
-                    SELECT m.id, m.content, m.image_url, m.created_at, m.sender_id,
-                           u.full_name AS sender_name, u.avatar_url AS sender_avatar
-                    FROM messages m
-                    JOIN users u ON m.sender_id = u.id
-                    WHERE m.conversation_id = ?
-                    ORDER BY m.id ASC
-                `;
-                db.query(msgSql, [activeConvId], (err3, initialMsgs) => {
-                    renderChatPage(convList, friendList, activeConv, initialMsgs || []);
-                });
-            } else {
-                renderChatPage(convList, friendList, null, []);
+            let meta = null;
+            let initialMsgs = [];
+            let groupMembers = [];
+            if (activeConv) {
+                meta = await features.getConvMeta(uid, activeConv.id);
+                initialMsgs = await features.q(msgSql, [activeConv.id]);
+                if (meta && meta.type === 'group') {
+                    groupMembers = await features.q(membersSql, [activeConv.id]);
+                }
+                await features.markRead(uid, activeConv.id);
             }
-        });
-    });
+            renderChatPage(convList, friendList, activeConv, initialMsgs, { meta, groupMembers });
+        } catch (err) {
+            console.error(err);
+            res.status(500).send('Lỗi máy chủ, vui lòng thử lại.');
+        }
+    })();
 
-    function renderChatPage(conversations, friends, activeConv, initialMessages) {
+    function renderChatPage(conversations, friends, activeConv, initialMessages, extra) {
+        extra = extra || {};
+        const meta = extra.meta || null;
+        const groupMembers = extra.groupMembers || [];
+        const mainConvs = conversations.filter(c => !c.archived);
+        const archivedConvs = conversations.filter(c => c.archived);
         const activeConvId = activeConv ? activeConv.id : 0;
         const isGroup = activeConv && activeConv.type === 'group';
         const activeTitle = activeConv ? (isGroup ? activeConv.title : (activeConv.direct_user_name || 'Người dùng')) : '';
         const activeAvatar = activeConv ? (isGroup ? '👥' : (activeConv.direct_user_avatar || 'https://api.dicebear.com/7.x/notionists/svg?seed=user')) : '';
         const activeStatus = activeConv ? (isGroup ? 'Nhóm trò chuyện' : (activeConv.direct_user_email || 'Trực tuyến')) : '';
+
+        // Tính năng mới: trạng thái hoạt động, thông báo, nút thao tác, hộp thoại nhóm...
+        const presence = features.presenceInfo(meta, req.user);
+        const statusText = (!isGroup && presence.online) ? '🟢 Đang hoạt động' : activeStatus;
+        const noticeBanner = features.noticeHtml(req.query.notice);
+        const sendBlockedHtml = features.renderSendBlocked(meta);
+        const headerActions = features.renderHeaderActions(meta);
+        const groupAvatarSrc = (isGroup && activeConv) ? activeConv.group_avatar : '';
+        const groupModalHtml = (meta && meta.type === 'group')
+            ? features.renderGroupModal(meta, groupMembers, friends.filter(f => !groupMembers.some(gm => gm.id === f.id)), req.user)
+            : '';
+        const inputPlaceholder = 'Nhập tin nhắn... (' + (req.user.enter_to_send ? 'Enter để gửi, Shift+Enter xuống dòng' : 'Ctrl+Enter để gửi') + ')';
 
         res.send(`
             <!DOCTYPE html>
@@ -630,8 +763,9 @@ app.get('/', (req, res) => {
             <head>
                 <meta charset="UTF-8">
                 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-                <title>GreenChat - Trò chuyện ${activeTitle ? '- ' + activeTitle : ''}</title>
+                <title>GreenChat - Trò chuyện ${activeTitle ? '- ' + esc(activeTitle) : ''}</title>
                 <script src="https://cdn.tailwindcss.com"></script>
+                ${features.themeHead(req.user)}
                 <link href="https://fonts.googleapis.com/css2?family=Segoe+UI:wght@400;600;700&display=swap" rel="stylesheet">
                 <style>
                     body { font-family: 'Segoe UI', system-ui, -apple-system, sans-serif; background-color: #f0fdf4; }
@@ -655,6 +789,10 @@ app.get('/', (req, res) => {
                             <span class="text-lg">👥</span>
                             <span class="text-[9px] font-semibold">Bạn bè</span>
                         </a>
+                        <a href="/settings" class="w-11 h-11 rounded-xl hover:bg-white/10 text-white/80 flex flex-col items-center justify-center text-sm transition-all" title="Cài đặt">
+                            <span class="text-lg">⚙️</span>
+                            <span class="text-[9px] font-semibold">Cài đặt</span>
+                        </a>
                     </div>
 
                     <div class="flex flex-col items-center gap-4">
@@ -670,10 +808,10 @@ app.get('/', (req, res) => {
                     <!-- User Header -->
                     <div class="p-3.5 border-b border-emerald-100 flex items-center justify-between bg-emerald-50/40">
                         <div class="flex items-center gap-2.5 min-w-0">
-                            <img src="${req.user.avatar_url}" class="w-9 h-9 rounded-full object-cover ring-2 ring-emerald-600 flex-shrink-0">
+                            <img src="${esc(req.user.avatar_url)}" class="w-9 h-9 rounded-full object-cover ring-2 ring-emerald-600 flex-shrink-0">
                             <div class="min-w-0">
-                                <h3 class="font-bold text-xs text-slate-800 truncate">${req.user.full_name}</h3>
-                                <span class="text-[10px] text-emerald-700 font-semibold truncate block">${req.user.email}</span>
+                                <h3 class="font-bold text-xs text-slate-800 truncate">${esc(req.user.full_name)}</h3>
+                                <span class="text-[10px] text-emerald-700 font-semibold truncate block">${esc(req.user.email)}</span>
                             </div>
                         </div>
                         <a href="/friends" class="bg-emerald-600 text-white text-[11px] font-bold px-2.5 py-1.5 rounded-lg hover:bg-emerald-700 transition-colors shadow-2xs flex-shrink-0" title="Tìm và thêm bạn bè qua Gmail">
@@ -683,7 +821,7 @@ app.get('/', (req, res) => {
 
                     <!-- Conversation Header Action -->
                     <div class="p-2.5 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
-                        <span class="text-xs font-bold text-slate-700">Cuộc trò chuyện (${conversations.length})</span>
+                        <span class="text-xs font-bold text-slate-700">Cuộc trò chuyện (${mainConvs.length})</span>
                         <button onclick="document.getElementById('group-modal').classList.remove('hidden')" 
                             class="text-xs text-emerald-700 font-bold hover:underline flex items-center gap-1 cursor-pointer">
                             + Tạo nhóm
@@ -694,31 +832,7 @@ app.get('/', (req, res) => {
                     <div class="flex-1 overflow-y-auto p-2 space-y-3">
                         <!-- Danh sách cuộc trò chuyện -->
                         <div class="space-y-1">
-                            ${conversations && conversations.length > 0 ? conversations.map(c => {
-                                const isGrp = c.type === 'group';
-                                const name = isGrp ? c.title : (c.direct_user_name || 'Người dùng');
-                                const avatar = isGrp ? '👥' : (c.direct_user_avatar ? '<img src="' + c.direct_user_avatar + '" class="w-10 h-10 rounded-full object-cover">' : '👤');
-                                const subText = c.last_message || (isGrp ? 'Nhóm trò chuyện' : c.direct_user_email);
-                                const isCurrent = c.id === activeConvId;
-                                const safeName = (name || '').replace(/'/g, "\\'");
-                                const safeAvatar = isGrp ? '' : (c.direct_user_avatar || '');
-
-                                return `
-                                    <div onclick="selectConversation(${c.id}, '${safeName}', '${isGrp ? 'group' : 'direct'}', '${safeAvatar}')"
-                                         id="conv-item-${c.id}"
-                                         class="conv-card flex items-center gap-3 p-2.5 rounded-xl cursor-pointer transition-all border-l-4 ${isCurrent ? 'bg-emerald-50/90 border-emerald-600 shadow-xs' : 'border-transparent hover:bg-slate-50'}">
-                                        <div class="w-10 h-10 rounded-full bg-emerald-100/80 text-emerald-700 flex items-center justify-center flex-shrink-0 text-lg">
-                                            ${avatar}
-                                        </div>
-                                        <div class="flex-1 min-w-0">
-                                            <div class="flex justify-between items-baseline">
-                                                <h4 class="text-xs font-bold text-slate-800 truncate">${name}</h4>
-                                            </div>
-                                            <p class="text-[11px] text-slate-500 truncate mt-0.5">${subText}</p>
-                                        </div>
-                                    </div>
-                                `;
-                            }).join('') : `
+                            ${mainConvs.length > 0 ? mainConvs.map(c => features.renderConvItem(c, activeConvId)).join('') : `
                                 <div class="text-center py-6 px-3 bg-emerald-50/30 rounded-xl border border-dashed border-emerald-200 text-xs text-slate-500 space-y-2">
                                     <p>Chưa có hội thoại nào.</p>
                                     <a href="/friends" class="inline-block bg-emerald-600 text-white font-bold px-3 py-1.5 rounded-lg text-xs">
@@ -727,6 +841,16 @@ app.get('/', (req, res) => {
                                 </div>
                             `}
                         </div>
+
+                        <!-- Hội thoại đã lưu trữ -->
+                        ${archivedConvs.length > 0 ? `
+                            <details class="pt-1 border-t border-slate-100" ${archivedConvs.some(c => c.id === activeConvId) ? 'open' : ''}>
+                                <summary class="px-1 py-1.5 text-[11px] font-bold text-slate-500 uppercase tracking-wider cursor-pointer select-none">🗄️ Đã lưu trữ (${archivedConvs.length})</summary>
+                                <div class="space-y-1 mt-1">
+                                    ${archivedConvs.map(c => features.renderConvItem(c, activeConvId)).join('')}
+                                </div>
+                            </details>
+                        ` : ''}
 
                         <!-- Danh sách Bạn bè nhanh -->
                         ${friends && friends.length > 0 ? `
@@ -739,15 +863,15 @@ app.get('/', (req, res) => {
                                     ${friends.map(f => `
                                         <div class="flex items-center justify-between p-2 rounded-xl hover:bg-emerald-50/50 transition-colors">
                                             <div class="flex items-center gap-2.5 min-w-0">
-                                                <img src="${f.avatar_url}" class="w-8 h-8 rounded-full object-cover ring-1 ring-emerald-500 flex-shrink-0">
+                                                <img src="${esc(f.avatar_url)}" class="w-8 h-8 rounded-full object-cover ring-1 ring-emerald-500 flex-shrink-0">
                                                 <div class="min-w-0">
-                                                    <span class="text-xs font-bold text-slate-700 block truncate">${f.full_name}</span>
-                                                    <span class="text-[10px] text-slate-400 block truncate">${f.email}</span>
+                                                    <span class="text-xs font-bold text-slate-700 block truncate">${esc(f.full_name)}</span>
+                                                    <span class="text-[10px] text-slate-400 block truncate">${esc(f.email)}</span>
                                                 </div>
                                             </div>
                                             <form method="POST" action="/chat/start" class="m-0 flex-shrink-0">
                                                 <input type="hidden" name="user_id" value="${f.id}">
-                                                <button type="submit" class="bg-emerald-100 hover:bg-emerald-200 text-emerald-800 text-[10px] font-bold px-2 py-1 rounded-md transition-colors cursor-pointer" title="Nhắn tin với ${f.full_name}">
+                                                <button type="submit" class="bg-emerald-100 hover:bg-emerald-200 text-emerald-800 text-[10px] font-bold px-2 py-1 rounded-md transition-colors cursor-pointer" title="Nhắn tin với ${esc(f.full_name)}">
                                                     💬 Chat
                                                 </button>
                                             </form>
@@ -767,15 +891,25 @@ app.get('/', (req, res) => {
                         <!-- Chat Header khi có conversation -->
                         <div class="h-14 bg-white border-b border-emerald-100 px-5 flex items-center justify-between flex-shrink-0 shadow-xs">
                             <div class="flex items-center gap-3 min-w-0">
-                                <div id="chat-header-avatar" class="w-10 h-10 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center font-bold text-base flex-shrink-0">
-                                    ${isGroup ? '👥' : (activeConv.direct_user_avatar ? '<img src="' + activeConv.direct_user_avatar + '" class="w-10 h-10 rounded-full object-cover ring-2 ring-emerald-600">' : '👤')}
+                                <div id="chat-header-avatar" class="w-10 h-10 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center font-bold text-base flex-shrink-0 overflow-hidden">
+                                    ${isGroup
+                                        ? (groupAvatarSrc ? '<img src="' + esc(groupAvatarSrc) + '" class="w-10 h-10 rounded-full object-cover ring-2 ring-emerald-600">' : '👥')
+                                        : (activeConv.direct_user_avatar ? '<img src="' + esc(activeConv.direct_user_avatar) + '" class="w-10 h-10 rounded-full object-cover ring-2 ring-emerald-600">' : '👤')}
                                 </div>
                                 <div class="min-w-0">
-                                    <h3 id="chat-header-title" class="font-bold text-sm text-slate-800 truncate">${activeTitle}</h3>
-                                    <p id="chat-header-status" class="text-[11px] text-emerald-600 font-medium">${activeStatus}</p>
+                                    <h3 id="chat-header-title" class="font-bold text-sm text-slate-800 truncate">${esc(activeTitle)}</h3>
+                                    <p id="chat-header-status" data-default="${esc(activeStatus)}" class="text-[11px] text-emerald-600 font-medium">${esc(statusText)}</p>
                                 </div>
                             </div>
-                            <span class="text-xs text-slate-400 font-mono">host: ${os.hostname().slice(0, 8)}</span>
+                            <div class="flex items-center gap-3">
+                                ${headerActions}
+                                <span class="text-xs text-slate-400 font-mono">host: ${os.hostname().slice(0, 8)}</span>
+                            </div>
+                        </div>
+
+                        ${noticeBanner}
+                        <div id="new-conv-banner" class="hidden mx-4 mt-3 p-3 bg-sky-100 border border-sky-200 text-sky-800 font-bold text-xs rounded-xl shadow-xs">
+                            Có hội thoại mới. <a href="/" class="underline">Tải lại trang</a> để xem.
                         </div>
 
                         <!-- Messages Stream (SSR render sẵn các tin nhắn đã có) -->
@@ -783,7 +917,7 @@ app.get('/', (req, res) => {
                             ${initialMessages && initialMessages.length > 0 ? initialMessages.map(m => {
                                 const isMe = m.sender_id === req.user.id;
                                 const time = new Date(m.created_at).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
-                                const imageTag = m.image_url ? '<a href="' + m.image_url + '" target="_blank"><img src="' + m.image_url + '" class="rounded-xl mt-1.5 max-h-60 object-cover cursor-pointer"></a>' : '';
+                                const imageTag = m.image_url ? '<a href="' + esc(m.image_url) + '" target="_blank" rel="noopener"><img src="' + esc(m.image_url) + '" class="rounded-xl mt-1.5 max-h-60 object-cover cursor-pointer"></a>' : '';
 
                                 if (isMe) {
                                     return `
@@ -791,7 +925,7 @@ app.get('/', (req, res) => {
                                             <button onclick="deleteMsg(${m.id})" class="opacity-0 group-hover:opacity-100 text-slate-400 hover:text-rose-500 text-xs self-center transition-opacity cursor-pointer" title="Xóa tin nhắn">🗑️</button>
                                             <div class="max-w-[70%] text-right">
                                                 <div class="bg-emerald-600 text-white text-xs px-4 py-2.5 rounded-2xl rounded-tr-none shadow-xs text-left inline-block">
-                                                    ${m.content ? '<span>' + m.content.replace(/</g, "&lt;").replace(/>/g, "&gt;") + '</span>' : ''}
+                                                    ${m.content ? '<span style="white-space:pre-wrap;word-break:break-word">' + m.content.replace(/</g, "&lt;").replace(/>/g, "&gt;") + '</span>' : ''}
                                                     ${imageTag}
                                                 </div>
                                                 <span class="text-[10px] text-emerald-800/60 block mt-0.5">${time}</span>
@@ -801,11 +935,11 @@ app.get('/', (req, res) => {
                                 } else {
                                     return `
                                         <div class="flex items-start gap-2.5 my-1.5">
-                                            <img src="${m.sender_avatar}" class="w-8 h-8 rounded-full object-cover flex-shrink-0 mt-0.5 ring-1 ring-emerald-200">
+                                            <img src="${esc(m.sender_avatar)}" class="w-8 h-8 rounded-full object-cover flex-shrink-0 mt-0.5 ring-1 ring-emerald-200">
                                             <div class="max-w-[70%]">
-                                                <span class="text-[11px] font-semibold text-slate-700 block mb-0.5">${m.sender_name}</span>
+                                                <span class="text-[11px] font-semibold text-slate-700 block mb-0.5">${esc(m.sender_name)}</span>
                                                 <div class="bg-white border border-emerald-100 text-slate-800 text-xs px-4 py-2.5 rounded-2xl rounded-tl-none shadow-xs inline-block">
-                                                    ${m.content ? '<span>' + m.content.replace(/</g, "&lt;").replace(/>/g, "&gt;") + '</span>' : ''}
+                                                    ${m.content ? '<span style="white-space:pre-wrap;word-break:break-word">' + m.content.replace(/</g, "&lt;").replace(/>/g, "&gt;") + '</span>' : ''}
                                                     ${imageTag}
                                                 </div>
                                                 <span class="text-[10px] text-slate-400 block mt-0.5">${time}</span>
@@ -823,7 +957,7 @@ app.get('/', (req, res) => {
                         </div>
 
                         <!-- Chat Input Area (LUÔN HIỂN THỊ SẴN SÀNG ĐỂ GỬI) -->
-                        <div id="chat-input-area" class="p-3 bg-white border-t border-emerald-100 flex-shrink-0">
+                        ${sendBlockedHtml ? sendBlockedHtml : `<div id="chat-input-area" class="p-3 bg-white border-t border-emerald-100 flex-shrink-0">
                             <div class="flex gap-2.5 mb-2 text-sm text-slate-500 items-center">
                                 <button type="button" onclick="sendQuickEmoji('👍')" class="hover:scale-125 transition-transform cursor-pointer">👍</button>
                                 <button type="button" onclick="sendQuickEmoji('❤️')" class="hover:scale-125 transition-transform cursor-pointer">❤️</button>
@@ -842,16 +976,17 @@ app.get('/', (req, res) => {
                             </div>
 
                             <!-- Form gửi tin nhắn: hỗ trợ cả AJAX và POST trực tiếp -->
-                            <form id="chat-form" method="POST" action="/chat/send" onsubmit="sendMessage(event)" class="flex items-center gap-2">
+                            <form id="chat-form" method="POST" action="/chat/send" onsubmit="sendMessage(event)" class="flex items-end gap-2">
                                 <input type="hidden" name="conversation_id" id="form-conv-id" value="${activeConvId}">
-                                <input type="text" name="content" id="msg-input" placeholder="Nhập tin nhắn..." required autocomplete="off" autofocus
-                                    class="flex-1 bg-emerald-50/50 text-xs px-4 py-2.5 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:bg-white border border-emerald-200 transition-all text-slate-800 font-medium">
+                                <textarea name="content" id="msg-input" rows="1" placeholder="${inputPlaceholder}" required autocomplete="off" autofocus
+                                    oninput="autoGrow(this)" onkeydown="onMsgKeydown(event)"
+                                    class="flex-1 resize-none max-h-32 bg-emerald-50/50 text-xs px-4 py-2.5 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:bg-white border border-emerald-200 transition-all text-slate-800 font-medium"></textarea>
                                 <button type="submit" 
                                     class="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs px-5 py-2.5 rounded-xl transition-colors shadow-sm flex items-center gap-1.5 cursor-pointer">
                                     <span>Gửi</span> <span>➤</span>
                                 </button>
                             </form>
-                        </div>
+                        </div>`}
                     ` : `
                         <!-- Zero State khi chưa có conversation nào -->
                         <div class="h-14 bg-white border-b border-emerald-100 px-5 flex items-center justify-between flex-shrink-0 shadow-xs">
@@ -864,7 +999,7 @@ app.get('/', (req, res) => {
                                 🌿
                             </div>
                             <div class="max-w-md space-y-2">
-                                <h3 class="text-xl font-bold text-slate-800">Chào mừng, ${req.user.full_name}!</h3>
+                                <h3 class="text-xl font-bold text-slate-800">Chào mừng, ${esc(req.user.full_name)}!</h3>
                                 <p class="text-xs text-slate-500 leading-relaxed">
                                     Bạn chưa có cuộc trò chuyện nào. Hãy kết bạn bằng Gmail để bắt đầu nhắn tin hoặc tạo một nhóm trò chuyện mới!
                                 </p>
@@ -904,8 +1039,8 @@ app.get('/', (req, res) => {
                                         ${friends.map(f => `
                                             <label class="flex items-center gap-2.5 p-1.5 hover:bg-emerald-100/50 rounded-lg cursor-pointer text-xs">
                                                 <input type="checkbox" name="members" value="${f.id}" class="rounded text-emerald-600 focus:ring-emerald-500">
-                                                <img src="${f.avatar_url}" class="w-6 h-6 rounded-full object-cover">
-                                                <span class="font-medium text-slate-800 truncate">${f.full_name}</span>
+                                                <img src="${esc(f.avatar_url)}" class="w-6 h-6 rounded-full object-cover">
+                                                <span class="font-medium text-slate-800 truncate">${esc(f.full_name)}</span>
                                             </label>
                                         `).join('')}
                                     </div>
@@ -919,99 +1054,203 @@ app.get('/', (req, res) => {
                     </div>
                 </div>
 
+                <!-- HỘP THOẠI THÔNG TIN / QUẢN LÝ NHÓM -->
+                ${groupModalHtml}
+
                 <!-- JAVASCRIPT REAL-TIME CHAT -->
                 <script>
                     var currentUserId = ${req.user.id};
                     var activeConvId = ${activeConvId};
+                    var enterToSend = ${req.user.enter_to_send ? 'true' : 'false'};
+                    var soundEnabled = ${req.user.sound_enabled ? 'true' : 'false'};
+                    var titleBadge = ${req.user.title_badge ? 'true' : 'false'};
+                    var baseTitle = document.title;
                     var pollTimer = null;
+                    var unreadTimer = null;
+                    var knownLatest = null;
+                    var hiddenCount = 0;
+                    var lastUnreadTotal = 0;
+                    var lastRenderKey = '';
+                    var audioCtx = null;
 
                     function escapeHtml(str) {
                         if (!str) return '';
-                        return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#039;");
+                        return String(str).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#039;");
                     }
 
-                    function selectConversation(convId, title, type, avatar) {
-                        activeConvId = convId;
-                        var formConvId = document.getElementById('form-conv-id');
-                        if (formConvId) formConvId.value = convId;
+                    // ---------- Hộp thoại nhóm ----------
+                    function openGroupInfo() {
+                        var m = document.getElementById('group-info-modal');
+                        if (m) m.classList.remove('hidden');
+                    }
+                    function closeGroupInfo() {
+                        var m = document.getElementById('group-info-modal');
+                        if (m) m.classList.add('hidden');
+                    }
 
-                        var cards = document.querySelectorAll('.conv-card');
-                        for (var i = 0; i < cards.length; i++) {
-                            cards[i].classList.remove('bg-emerald-50/90', 'border-emerald-600', 'shadow-xs');
-                            cards[i].classList.add('border-transparent');
-                        }
-                        var activeEl = document.getElementById('conv-item-' + convId);
-                        if (activeEl) {
-                            activeEl.classList.add('bg-emerald-50/90', 'border-emerald-600', 'shadow-xs');
-                            activeEl.classList.remove('border-transparent');
-                        }
-
-                        var titleEl = document.getElementById('chat-header-title');
-                        if (titleEl) titleEl.innerText = title;
-
-                        var statusEl = document.getElementById('chat-header-status');
-                        if (statusEl) statusEl.innerText = type === 'group' ? 'Nhóm trò chuyện' : 'Trực tuyến';
-
-                        var avatarEl = document.getElementById('chat-header-avatar');
-                        if (avatarEl) {
-                            if (avatar && avatar.length > 5) {
-                                avatarEl.innerHTML = '<img src="' + avatar + '" class="w-10 h-10 rounded-full object-cover ring-2 ring-emerald-600">';
-                            } else {
-                                avatarEl.innerText = type === 'group' ? '👥' : '👤';
+                    // ---------- Âm báo ----------
+                    function initAudio() {
+                        try {
+                            if (!audioCtx) {
+                                var AC = window.AudioContext || window.webkitAudioContext;
+                                if (AC) audioCtx = new AC();
                             }
-                        }
+                            if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+                        } catch (e) {}
+                    }
+                    document.addEventListener('click', initAudio);
+                    document.addEventListener('keydown', initAudio);
 
-                        var msgInput = document.getElementById('msg-input');
-                        if (msgInput) {
-                            msgInput.placeholder = 'Nhập tin nhắn với ' + title + '...';
-                            msgInput.focus();
-                        }
-
-                        loadMessages();
-                        if (pollTimer) clearInterval(pollTimer);
-                        pollTimer = setInterval(loadMessages, 2000);
+                    function playBeep() {
+                        try {
+                            if (!audioCtx) return;
+                            var o = audioCtx.createOscillator();
+                            var g = audioCtx.createGain();
+                            var t = audioCtx.currentTime;
+                            o.type = 'sine';
+                            o.frequency.setValueAtTime(880, t);
+                            o.frequency.setValueAtTime(1175, t + 0.12);
+                            g.gain.setValueAtTime(0.0001, t);
+                            g.gain.exponentialRampToValueAtTime(0.2, t + 0.02);
+                            g.gain.exponentialRampToValueAtTime(0.0001, t + 0.35);
+                            o.connect(g);
+                            g.connect(audioCtx.destination);
+                            o.start(t);
+                            o.stop(t + 0.4);
+                        } catch (e) {}
                     }
 
+                    // ---------- Số tin chưa đọc trên tiêu đề tab ----------
+                    function updateTitle() {
+                        if (!titleBadge) { document.title = baseTitle; return; }
+                        var n = lastUnreadTotal + hiddenCount;
+                        document.title = (n > 0 ? '(' + (n > 99 ? '99+' : n) + ') ' : '') + baseTitle;
+                    }
+
+                    document.addEventListener('visibilitychange', function() {
+                        if (!document.hidden) {
+                            hiddenCount = 0;
+                            updateTitle();
+                        }
+                    });
+
+                    function pollUnread() {
+                        fetch('/api/unread')
+                            .then(function(res) { return res.json(); })
+                            .then(function(items) {
+                                if (!items || !items.length) { lastUnreadTotal = 0; updateTitle(); if (knownLatest === null) knownLatest = {}; return; }
+                                var first = (knownLatest === null);
+                                if (first) knownLatest = {};
+                                var total = 0;
+                                var ring = false;
+                                var missing = false;
+
+                                for (var i = 0; i < items.length; i++) {
+                                    var it = items[i];
+                                    var isActive = (it.conversation_id === activeConvId);
+                                    var n = isActive ? 0 : it.unread;
+
+                                    var badge = document.getElementById('badge-' + it.conversation_id);
+                                    if (badge) {
+                                        if (n > 0) {
+                                            badge.innerText = n > 99 ? '99+' : n;
+                                            badge.classList.remove('hidden');
+                                        } else {
+                                            badge.classList.add('hidden');
+                                        }
+                                        badge.style.background = it.muted ? '#94a3b8' : '';
+                                    } else if (it.latest_id > 0 && !document.getElementById('conv-item-' + it.conversation_id)) {
+                                        missing = true;
+                                    }
+
+                                    if (!it.muted) total += n;
+
+                                    var prev = knownLatest[it.conversation_id] || 0;
+                                    if (!first && !it.muted && it.latest_id > prev && (!isActive || document.hidden)) {
+                                        ring = true;
+                                        if (document.hidden) hiddenCount++;
+                                    }
+                                    if (it.latest_id > prev) knownLatest[it.conversation_id] = it.latest_id;
+                                }
+
+                                if (ring && soundEnabled) playBeep();
+                                lastUnreadTotal = total;
+                                updateTitle();
+
+                                var banner = document.getElementById('new-conv-banner');
+                                if (banner && missing) banner.classList.remove('hidden');
+                            })
+                            .catch(function(err) {
+                                console.error('Unread polling error:', err);
+                            });
+                    }
+
+                    // ---------- Tin nhắn ----------
                     function loadMessages() {
                         if (!activeConvId) return;
                         fetch('/api/messages?conversation_id=' + activeConvId)
                             .then(function(res) { return res.json(); })
-                            .then(function(messages) {
+                            .then(function(data) {
                                 var container = document.getElementById('messages-stream');
-                                if (!container) return;
+                                if (!container || !data || !data.messages) return;
+                                var messages = data.messages;
 
-                                if (!messages || messages.length === 0) {
+                                // Trạng thái "Đang hoạt động" (chỉ chat 1-1, tôn trọng cài đặt riêng tư)
+                                var st = document.getElementById('chat-header-status');
+                                if (st && data.is_direct) {
+                                    st.innerText = data.online ? '🟢 Đang hoạt động' : (st.getAttribute('data-default') || '');
+                                }
+
+                                if (messages.length === 0) {
                                     container.innerHTML = '<div class="text-center py-20 text-slate-400 text-xs space-y-1"><div class="text-3xl">🌿</div><p class="font-semibold text-slate-600">Chưa có tin nhắn nào trong hội thoại này.</p><p class="text-slate-400">Hãy gửi lời chào đầu tiên!</p></div>';
+                                    lastRenderKey = '';
                                     return;
+                                }
+
+                                // Không vẽ lại nếu không có gì thay đổi (tránh giật khi đang chọn chữ)
+                                var ids = [];
+                                for (var k = 0; k < messages.length; k++) ids.push(messages[k].id);
+                                var key = ids.join(',') + '|' + data.seen_up_to;
+                                if (key === lastRenderKey) return;
+                                lastRenderKey = key;
+
+                                var lastMineId = 0;
+                                for (var j = 0; j < messages.length; j++) {
+                                    if (messages[j].sender_id === currentUserId && messages[j].id > lastMineId) lastMineId = messages[j].id;
                                 }
 
                                 var isAtBottom = container.scrollHeight - container.scrollTop <= container.clientHeight + 150;
                                 var html = '';
+                                var textStyle = ' style="white-space:pre-wrap;word-break:break-word"';
 
                                 for (var i = 0; i < messages.length; i++) {
                                     var m = messages[i];
                                     var isMe = m.sender_id === currentUserId;
                                     var time = new Date(m.created_at).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
-                                    var imageTag = m.image_url ? '<a href="' + m.image_url + '" target="_blank"><img src="' + m.image_url + '" class="rounded-xl mt-1.5 max-h-60 object-cover cursor-pointer"></a>' : '';
+                                    var imageTag = m.image_url ? '<a href="' + escapeHtml(m.image_url) + '" target="_blank" rel="noopener"><img src="' + escapeHtml(m.image_url) + '" class="rounded-xl mt-1.5 max-h-60 object-cover cursor-pointer"></a>' : '';
 
                                     if (isMe) {
+                                        var seenText = '';
+                                        if (data.is_direct && data.seen_up_to !== null && data.seen_up_to !== undefined && m.id === lastMineId && data.seen_up_to >= m.id) {
+                                            seenText = ' · ✓✓ Đã xem';
+                                        }
                                         html += '<div class="flex justify-end gap-2 my-1.5 group">' +
                                             '<button onclick="deleteMsg(' + m.id + ')" class="opacity-0 group-hover:opacity-100 text-slate-400 hover:text-rose-500 text-xs self-center transition-opacity cursor-pointer" title="Xóa tin nhắn">🗑️</button>' +
                                             '<div class="max-w-[70%] text-right">' +
                                                 '<div class="bg-emerald-600 text-white text-xs px-4 py-2.5 rounded-2xl rounded-tr-none shadow-xs text-left inline-block">' +
-                                                    (m.content ? '<span>' + escapeHtml(m.content) + '</span>' : '') +
+                                                    (m.content ? '<span' + textStyle + '>' + escapeHtml(m.content) + '</span>' : '') +
                                                     imageTag +
                                                 '</div>' +
-                                                '<span class="text-[10px] text-emerald-800/60 block mt-0.5">' + time + '</span>' +
+                                                '<span class="text-[10px] text-emerald-800/60 block mt-0.5">' + time + seenText + '</span>' +
                                             '</div>' +
                                         '</div>';
                                     } else {
                                         html += '<div class="flex items-start gap-2.5 my-1.5">' +
-                                            '<img src="' + m.sender_avatar + '" class="w-8 h-8 rounded-full object-cover flex-shrink-0 mt-0.5 ring-1 ring-emerald-200">' +
+                                            '<img src="' + escapeHtml(m.sender_avatar) + '" class="w-8 h-8 rounded-full object-cover flex-shrink-0 mt-0.5 ring-1 ring-emerald-200">' +
                                             '<div class="max-w-[70%]">' +
                                                 '<span class="text-[11px] font-semibold text-slate-700 block mb-0.5">' + escapeHtml(m.sender_name) + '</span>' +
                                                 '<div class="bg-white border border-emerald-100 text-slate-800 text-xs px-4 py-2.5 rounded-2xl rounded-tl-none shadow-xs inline-block">' +
-                                                    (m.content ? '<span>' + escapeHtml(m.content) + '</span>' : '') +
+                                                    (m.content ? '<span' + textStyle + '>' + escapeHtml(m.content) + '</span>' : '') +
                                                     imageTag +
                                                 '</div>' +
                                                 '<span class="text-[10px] text-slate-400 block mt-0.5">' + time + '</span>' +
@@ -1030,6 +1269,21 @@ app.get('/', (req, res) => {
                             });
                     }
 
+                    function autoGrow(el) {
+                        el.style.height = 'auto';
+                        el.style.height = Math.min(el.scrollHeight, 128) + 'px';
+                    }
+
+                    // Enter để gửi / xuống dòng theo cài đặt (bỏ qua khi đang gõ tiếng Việt bằng bộ gõ IME)
+                    function onMsgKeydown(e) {
+                        if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
+                        var shouldSend = enterToSend ? !e.shiftKey : (e.ctrlKey || e.metaKey);
+                        if (shouldSend) {
+                            e.preventDefault();
+                            sendMessage();
+                        }
+                    }
+
                     function sendMessage(e) {
                         if (e) e.preventDefault();
                         var input = document.getElementById('msg-input');
@@ -1046,6 +1300,7 @@ app.get('/', (req, res) => {
 
                         var originalText = input.value;
                         input.value = '';
+                        input.style.height = 'auto';
                         if (imgInput) imgInput.value = '';
                         var mediaBox = document.getElementById('media-input-box');
                         if (mediaBox) mediaBox.classList.add('hidden');
@@ -1060,14 +1315,23 @@ app.get('/', (req, res) => {
                             })
                         })
                         .then(function(res) {
+                            if (res.status === 403) {
+                                return res.json().then(function(j) { throw { handled: true, msg: j.error }; });
+                            }
                             if (!res.ok) throw new Error('Send failed');
                             return res.json();
                         })
                         .then(function() {
+                            lastRenderKey = '';
                             loadMessages();
                             if (input) input.focus();
                         })
                         .catch(function(err) {
+                            if (err && err.handled) {
+                                alert(err.msg || 'Không thể gửi tin nhắn.');
+                                if (input) input.value = originalText;
+                                return;
+                            }
                             console.error('Fetch send failed, fallback to form submit:', err);
                             if (input) input.value = originalText;
                             var form = document.getElementById('chat-form');
@@ -1082,6 +1346,7 @@ app.get('/', (req, res) => {
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({ message_id: id })
                         }).then(function() {
+                            lastRenderKey = '';
                             loadMessages();
                         });
                     }
@@ -1104,9 +1369,11 @@ app.get('/', (req, res) => {
                             container.scrollTop = container.scrollHeight;
                         }
                         if (activeConvId) {
-                            if (pollTimer) clearInterval(pollTimer);
+                            loadMessages();
                             pollTimer = setInterval(loadMessages, 2000);
                         }
+                        pollUnread();
+                        unreadTimer = setInterval(pollUnread, 3000);
                     };
                 </script>
             </body>
@@ -1116,10 +1383,10 @@ app.get('/', (req, res) => {
 });
 
 // APIs cho Real-time Polling
-app.get('/api/messages', (req, res) => {
+app.get('/api/messages', async (req, res) => {
     if (!req.user) return res.status(401).json({ error: 'Unauthorized' });
     const convId = parseInt(req.query.conversation_id);
-    if (!convId) return res.json([]);
+    if (!convId) return res.json({ messages: [] });
 
     const sql = `
         SELECT m.id, m.content, m.image_url, m.created_at, m.sender_id,
@@ -1129,25 +1396,42 @@ app.get('/api/messages', (req, res) => {
         WHERE m.conversation_id = ?
         ORDER BY m.id ASC
     `;
-    db.query(sql, [convId], (err, messages) => {
-        if (err) return res.status(500).json({ error: err.message });
-        res.json(messages || []);
-    });
+
+    try {
+        // Chỉ thành viên của hội thoại mới được đọc tin nhắn
+        const meta = await features.getConvMeta(req.user.id, convId);
+        if (!meta) return res.status(403).json({ error: 'Bạn không thuộc cuộc trò chuyện này' });
+
+        const messages = await features.q(sql, [convId]);
+        await features.markRead(req.user.id, convId);
+        const presence = features.presenceInfo(meta, req.user);
+
+        res.json({
+            messages: messages || [],
+            is_direct: meta.type === 'direct',
+            online: presence.online,
+            seen_up_to: presence.seenUpTo,
+            send_block_reason: meta.send_block_reason
+        });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
 });
 
-app.post('/api/messages', (req, res) => {
+app.post('/api/messages', async (req, res) => {
     if (!req.user) return res.status(401).json({ error: 'Unauthorized' });
-    const { conversation_id, content, image_url } = req.body;
-    if (!conversation_id || (!content && !image_url)) return res.status(400).json({ error: 'Nội dung trống' });
+    const convId = parseInt(req.body.conversation_id);
+    const content = (req.body.content || '').trim();
+    const image_url = (req.body.image_url || '').trim();
+    if (!convId || (!content && !image_url)) return res.status(400).json({ error: 'Nội dung trống' });
 
-    db.query(
-        'INSERT INTO messages (conversation_id, sender_id, content, image_url) VALUES (?, ?, ?, ?)',
-        [conversation_id, req.user.id, content || '', image_url || ''],
-        (err, result) => {
-            if (err) return res.status(500).json({ error: err.message });
-            res.json({ success: true, message_id: result.insertId });
-        }
-    );
+    try {
+        const r = await features.sendMessage(req.user.id, convId, content, image_url);
+        if (r.status !== 200) return res.status(r.status).json({ error: r.error });
+        res.json({ success: true, message_id: r.id });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
 });
 
 app.post('/api/messages/delete', (req, res) => {
@@ -1159,4 +1443,11 @@ app.post('/api/messages/delete', (req, res) => {
 });
 
 const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => console.log(`GreenChat running on port ${PORT}`));
+
+// Nâng cấp cấu trúc DB tự động (an toàn khi chạy lại), xong mới mở cổng
+runMigrations(db)
+    .then(() => app.listen(PORT, () => console.log(`GreenChat running on port ${PORT}`)))
+    .catch(err => {
+        console.error('Migration thất bại:', err);
+        process.exit(1);
+    });
