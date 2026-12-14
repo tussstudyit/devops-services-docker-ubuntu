@@ -219,289 +219,471 @@ app.get('/logout', (req, res) => {
 
 // ==================== BACKEND ROUTE: TRANG BẠN BÈ VÀ KẾT BẠN ====================
 
-app.get('/friends', (req, res) => {
+app.get('/friends', async (req, res) => {
     if (!req.user) return res.redirect('/login');
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
 
     const searchQuery = (req.query.search || '').trim();
     const alertMsg = req.query.msg || '';
+    const uid = req.user.id;
 
-    // 1. Lấy danh sách bạn bè hiện tại của user
+    // 1. Danh sách bạn bè đã kết bạn chính thức (status = 'accepted')
     const friendsSql = `
         SELECT u.id, u.email, u.full_name, u.avatar_url, u.status
         FROM friendships f
         JOIN users u ON f.friend_id = u.id
-        WHERE f.user_id = ?
+        WHERE f.user_id = ? AND f.status = 'accepted'
         ORDER BY u.full_name ASC
     `;
 
-    db.query(friendsSql, [req.user.id], (err, friends) => {
-        // 2. Nếu có tìm kiếm -> thực hiện query tìm kiếm người dùng trong MySQL
+    // 2. Lời mời kết bạn người khác gửi đến mình (status = 'pending')
+    const incomingSql = `
+        SELECT u.id, u.email, u.full_name, u.avatar_url, f.created_at
+        FROM friendships f
+        JOIN users u ON f.user_id = u.id
+        WHERE f.friend_id = ? AND f.status = 'pending'
+          AND NOT EXISTS (SELECT 1 FROM blocks b
+                          WHERE (b.blocker_id = ? AND b.blocked_id = u.id)
+                             OR (b.blocker_id = u.id AND b.blocked_id = ?))
+        ORDER BY f.created_at DESC
+    `;
+
+    // 3. Lời mời kết bạn mình đã gửi đi, đang chờ đối phương chấp nhận
+    const outgoingSql = `
+        SELECT u.id, u.email, u.full_name, u.avatar_url, f.created_at
+        FROM friendships f
+        JOIN users u ON f.friend_id = u.id
+        WHERE f.user_id = ? AND f.status = 'pending'
+          AND NOT EXISTS (SELECT 1 FROM blocks b
+                          WHERE (b.blocker_id = ? AND b.blocked_id = u.id)
+                             OR (b.blocker_id = u.id AND b.blocked_id = ?))
+        ORDER BY f.created_at DESC
+    `;
+
+    try {
+        const [friends, incomingRequests, outgoingRequests] = await Promise.all([
+            features.q(friendsSql, [uid]),
+            features.q(incomingSql, [uid, uid, uid]),
+            features.q(outgoingSql, [uid, uid, uid])
+        ]);
+
         let searchResults = null;
-
-        const renderPage = (searchResults) => {
-            res.send(`
-                <!DOCTYPE html>
-                <html lang="vi">
-                <head>
-                    <meta charset="UTF-8">
-                    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-                    <title>GreenChat - Quản lý Bạn bè & Kết bạn</title>
-                    <script src="https://cdn.tailwindcss.com"></script>
-                    ${features.themeHead(req.user)}
-                    <link href="https://fonts.googleapis.com/css2?family=Segoe+UI:wght@400;600;700&display=swap" rel="stylesheet">
-                    <style>
-                        body { font-family: 'Segoe UI', system-ui, -apple-system, sans-serif; background-color: #f0fdf4; }
-                    </style>
-                </head>
-                <body class="h-screen flex overflow-hidden">
-
-                    <!-- CỘT THANH ĐIỀU HƯỚNG BÊN TRÁI -->
-                    <nav class="w-16 bg-emerald-700 flex flex-col items-center py-4 justify-between flex-shrink-0 z-30 shadow-md">
-                        <div class="flex flex-col items-center gap-5 w-full">
-                            <a href="/" class="w-11 h-11 rounded-2xl bg-white text-emerald-700 flex items-center justify-center font-bold text-2xl shadow-sm cursor-pointer" title="GreenChat">
-                                🌿
-                            </a>
-                            <a href="/" class="w-11 h-11 rounded-xl hover:bg-white/10 text-white/80 flex flex-col items-center justify-center text-sm transition-all" title="Tin nhắn">
-                                <span class="text-lg">💬</span>
-                                <span class="text-[9px] font-semibold">Chat</span>
-                            </a>
-                            <a href="/friends" class="w-11 h-11 rounded-xl bg-white/20 text-white flex flex-col items-center justify-center text-sm transition-all" title="Bạn bè">
-                                <span class="text-lg">👥</span>
-                                <span class="text-[9px] font-semibold">Bạn bè</span>
-                            </a>
-                        <a href="/settings" class="w-11 h-11 rounded-xl hover:bg-white/10 text-white/80 flex flex-col items-center justify-center text-sm transition-all" title="Cài đặt">
-                            <span class="text-lg">⚙️</span>
-                            <span class="text-[9px] font-semibold">Cài đặt</span>
-                        </a>
-                        </div>
-
-                        <div class="flex flex-col items-center gap-4">
-                            <span class="text-[9px] bg-white/20 text-white px-1.5 py-0.5 rounded font-mono">${APP_VERSION}</span>
-                            <a href="/logout" title="Đăng xuất" class="text-white/80 hover:text-white p-2 text-lg">
-                                🚪
-                            </a>
-                        </div>
-                    </nav>
-
-                    <!-- TOÀN BỘ NỘI DUNG TRANG BẠN BÈ (RENDER TRỰC TIẾP TỪ BACKEND) -->
-                    <div class="flex-1 flex flex-col overflow-y-auto">
-                        
-                        <div class="max-w-4xl w-full mx-auto p-6 space-y-6">
-                            
-                            <!-- Header thông tin -->
-                            <div class="bg-white p-5 rounded-2xl border border-emerald-100 shadow-xs flex items-center justify-between">
-                                <div class="flex items-center gap-3">
-                                    <img src="${esc(req.user.avatar_url)}" class="w-12 h-12 rounded-full object-cover ring-2 ring-emerald-600">
-                                    <div>
-                                        <h2 class="text-xl font-bold text-slate-800">Quản lý Bạn bè & Thêm bạn qua Gmail</h2>
-                                        <p class="text-xs text-slate-500">Đang đăng nhập: <b>${esc(req.user.full_name)}</b> (${esc(req.user.email)})</p>
-                                    </div>
-                                </div>
-                                <a href="/" class="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs px-4 py-2.5 rounded-xl transition-colors shadow-sm flex items-center gap-1.5">
-                                    💬 Mở khung Chat
-                                </a>
-                            </div>
-
-                            ${alertMsg === 'added' ? `
-                                <div class="p-4 bg-emerald-100 border border-emerald-200 text-emerald-800 font-bold text-xs rounded-xl shadow-xs">
-                                    ✓ Đã thêm bạn bè thành công! Giờ đây bạn có thể bắt đầu nhắn tin với người này.
-                                </div>
-                            ` : ''}
-
-                            ${alertMsg === 'removed' ? `
-                                <div class="p-4 bg-amber-100 border border-amber-200 text-amber-800 font-bold text-xs rounded-xl shadow-xs">
-                                    ✓ Đã hủy kết bạn thành công.
-                                </div>
-                            ` : ''}
-
-                            ${alertMsg === 'blocked' ? `
-                                <div class="p-4 bg-amber-100 border border-amber-200 text-amber-800 font-bold text-xs rounded-xl shadow-xs">
-                                    🚫 Đã chặn người dùng này (đồng thời hủy kết bạn).
-                                </div>
-                            ` : ''}
-
-                            ${alertMsg === 'unblocked' ? `
-                                <div class="p-4 bg-emerald-100 border border-emerald-200 text-emerald-800 font-bold text-xs rounded-xl shadow-xs">
-                                    ✓ Đã bỏ chặn người dùng này.
-                                </div>
-                            ` : ''}
-
-                            ${alertMsg === 'cannot_add' ? `
-                                <div class="p-4 bg-rose-100 border border-rose-200 text-rose-800 font-bold text-xs rounded-xl shadow-xs">
-                                    Không thể kết bạn với người này (bị chặn hoặc người này không nhận lời mời kết bạn).
-                                </div>
-                            ` : ''}
-
-                            ${alertMsg === 'cannot_message' ? `
-                                <div class="p-4 bg-rose-100 border border-rose-200 text-rose-800 font-bold text-xs rounded-xl shadow-xs">
-                                    Không thể nhắn tin cho người này (bị chặn hoặc người này chỉ nhận tin nhắn từ bạn bè).
-                                </div>
-                            ` : ''}
-
-                            <!-- KHUNG TÌM KIẾM BẠN BÈ QUA GMAIL -->
-                            <div class="bg-white p-6 rounded-2xl border border-emerald-100 shadow-sm space-y-4">
-                                <h3 class="text-sm font-bold text-emerald-800 uppercase tracking-wider flex items-center gap-2">
-                                    <span>🔍</span> Tìm kiếm người dùng bằng Gmail
-                                </h3>
-
-                                <form method="GET" action="/friends" class="flex gap-2">
-                                    <input type="text" name="search" value="${esc(searchQuery)}" 
-                                        placeholder="Nhập địa chỉ Gmail cần tìm (ví dụ: nhan@gmail.com hoặc dang.2006.qt@gmail.com)..." required
-                                        class="flex-1 text-sm px-4 py-3 bg-emerald-50/40 border border-emerald-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:bg-white text-slate-900 transition-all">
-                                    <button type="submit" 
-                                        class="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm px-6 py-3 rounded-xl transition-colors shadow-sm">
-                                        Tìm kiếm
-                                    </button>
-                                </form>
-
-                                <!-- KẾT QUẢ TÌM KIẾM HIỆN RA TẠI ĐÂY -->
-                                <div class="pt-2">
-                                    ${searchQuery ? (
-                                        searchResults && searchResults.length > 0 ? `
-                                            <div class="space-y-3">
-                                                <p class="text-xs text-slate-500 font-semibold">Kết quả tìm kiếm cho: <b>"${esc(searchQuery)}"</b> (${searchResults.length} người)</p>
-                                                ${searchResults.map(u => `
-                                                    <div class="flex items-center justify-between p-4 bg-emerald-50/40 rounded-xl border border-emerald-200 shadow-2xs">
-                                                        <div class="flex items-center gap-3.5">
-                                                            <img src="${esc(u.avatar_url)}" class="w-12 h-12 rounded-full object-cover ring-2 ring-emerald-600">
-                                                            <div>
-                                                                <span class="font-bold text-sm text-slate-800 block">${esc(u.full_name)}</span>
-                                                                <span class="text-xs text-slate-500 block">${esc(u.email)}</span>
-                                                            </div>
-                                                        </div>
-                                                        <div class="flex items-center gap-2">
-                                                            ${u.is_blocked ? `
-                                                                <span class="text-xs text-rose-700 font-bold bg-rose-100 px-3 py-1.5 rounded-xl">🚫 Đã chặn</span>
-                                                                <form method="POST" action="/blocks/remove" class="m-0">
-                                                                    <input type="hidden" name="user_id" value="${u.id}">
-                                                                    <input type="hidden" name="back" value="/friends?search=${encodeURIComponent(searchQuery)}">
-                                                                    <button type="submit" class="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs px-4 py-2 rounded-xl transition-colors shadow-xs cursor-pointer">Bỏ chặn</button>
-                                                                </form>
-                                                            ` : `
-                                                                ${!u.is_friend ? (u.who_can_add_friend === 'nobody' ? `
-                                                                    <span class="text-xs text-slate-500 font-bold bg-slate-100 px-3 py-1.5 rounded-xl">Không nhận lời mời</span>
-                                                                ` : `
-                                                                    <form method="POST" action="/friends/add" class="m-0">
-                                                                        <input type="hidden" name="friend_id" value="${u.id}">
-                                                                        <input type="hidden" name="search" value="${esc(searchQuery)}">
-                                                                        <button type="submit" class="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs px-4 py-2 rounded-xl transition-colors shadow-xs cursor-pointer">
-                                                                            ➕ Kết bạn
-                                                                        </button>
-                                                                    </form>
-                                                                `) : `
-                                                                    <span class="text-xs text-emerald-700 font-bold bg-emerald-100 px-3 py-1.5 rounded-xl">
-                                                                        ✓ Đã là bạn bè
-                                                                    </span>
-                                                                `}
-
-                                                                ${(u.is_friend || u.who_can_message !== 'friends') ? `
-                                                                    <form method="POST" action="/chat/start" class="m-0">
-                                                                        <input type="hidden" name="user_id" value="${u.id}">
-                                                                        <button type="submit" class="bg-slate-800 hover:bg-slate-900 text-white font-bold text-xs px-4 py-2 rounded-xl transition-colors shadow-xs cursor-pointer">
-                                                                            💬 Nhắn tin
-                                                                        </button>
-                                                                    </form>
-                                                                ` : ''}
-
-                                                                <form method="POST" action="/blocks/add" class="m-0" onsubmit="return confirm('Chặn người này?');">
-                                                                    <input type="hidden" name="user_id" value="${u.id}">
-                                                                    <input type="hidden" name="back" value="/friends?search=${encodeURIComponent(searchQuery)}">
-                                                                    <button type="submit" class="text-rose-500 hover:bg-rose-50 text-xs px-2 py-2 rounded-xl font-semibold cursor-pointer" title="Chặn người này">🚫</button>
-                                                                </form>
-                                                            `}
-                                                        </div>
-                                                    </div>
-                                                `).join('')}
-                                            </div>
-                                        ` : `
-                                            <div class="p-4 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-800">
-                                                Không tìm thấy tài khoản nào khớp với Gmail: <b>${esc(searchQuery)}</b>. Vui lòng kiểm tra lại chính tả!
-                                            </div>
-                                        `
-                                    ) : `
-                                        <p class="text-xs text-slate-400 italic">Nhập Gmail vào ô trên và bấm Tìm kiếm để kết bạn.</p>
-                                    `}
-                                </div>
-                            </div>
-
-                            <!-- DANH SÁCH BẠN BÈ HIỆN TẠI -->
-                            <div class="bg-white p-6 rounded-2xl border border-emerald-100 shadow-sm space-y-4">
-                                <div class="flex items-center justify-between border-b border-slate-100 pb-3">
-                                    <h3 class="text-sm font-bold text-emerald-800 uppercase tracking-wider">
-                                        Danh sách bạn bè đã kết bạn (${friends ? friends.length : 0})
-                                    </h3>
-                                </div>
-
-                                <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-                                    ${friends && friends.length > 0 ? friends.map(f => `
-                                        <div class="flex items-center justify-between p-3.5 bg-emerald-50/30 rounded-xl border border-emerald-100">
-                                            <div class="flex items-center gap-3 min-w-0">
-                                                <img src="${esc(f.avatar_url)}" class="w-11 h-11 rounded-full object-cover ring-2 ring-emerald-600">
-                                                <div class="min-w-0">
-                                                    <span class="font-bold text-xs text-slate-800 block truncate">${esc(f.full_name)}</span>
-                                                    <span class="text-[11px] text-slate-500 block truncate">${esc(f.email)}</span>
-                                                </div>
-                                            </div>
-                                            <div class="flex items-center gap-2">
-                                                <form method="POST" action="/chat/start" class="m-0">
-                                                    <input type="hidden" name="user_id" value="${f.id}">
-                                                    <button type="submit" class="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs px-3 py-1.5 rounded-lg shadow-2xs transition-colors">
-                                                        Nhắn tin
-                                                    </button>
-                                                </form>
-                                                <form method="POST" action="/friends/remove" onsubmit="return confirm('Bạn có chắc muốn hủy kết bạn?');" class="m-0">
-                                                    <input type="hidden" name="friend_id" value="${f.id}">
-                                                    <button type="submit" class="text-rose-500 hover:bg-rose-50 text-xs px-2 py-1.5 rounded-lg font-semibold" title="Hủy kết bạn">
-                                                        ✕
-                                                    </button>
-                                                </form>
-                                                <form method="POST" action="/blocks/add" onsubmit="return confirm('Chặn người này? Hai bạn sẽ bị hủy kết bạn và không thể nhắn tin cho nhau.');" class="m-0">
-                                                    <input type="hidden" name="user_id" value="${f.id}">
-                                                    <input type="hidden" name="back" value="/friends">
-                                                    <button type="submit" class="text-slate-400 hover:bg-rose-50 hover:text-rose-600 text-xs px-2 py-1.5 rounded-lg font-semibold cursor-pointer" title="Chặn người này">
-                                                        🚫
-                                                    </button>
-                                                </form>
-                                            </div>
-                                        </div>
-                                    `).join('') : `
-                                        <div class="col-span-2 text-center py-8 text-slate-400 text-xs">
-                                            Bạn chưa có bạn bè nào. Hãy sử dụng ô tìm kiếm ở trên để kết bạn!
-                                        </div>
-                                    `}
-                                </div>
-                            </div>
-
-                        </div>
-
-                    </div>
-
-                </body>
-                </html>
-            `);
-        };
-
         if (searchQuery) {
-            // Ẩn những người đã chặn mình; đánh dấu những người mình đã chặn
             const searchSql = `
                 SELECT u.id, u.email, u.full_name, u.avatar_url, u.who_can_add_friend, u.who_can_message,
-                       IF(f.id IS NOT NULL, 1, 0) AS is_friend,
+                       IF(f_out.status = 'accepted' OR f_in.status = 'accepted', 1, 0) AS is_friend,
+                       IF(f_out.status = 'pending', 1, 0) AS is_pending_out,
+                       IF(f_in.status = 'pending', 1, 0) AS is_pending_in,
                        IF(bk.id IS NOT NULL, 1, 0) AS is_blocked
                 FROM users u
-                LEFT JOIN friendships f ON (f.user_id = ? AND f.friend_id = u.id)
+                LEFT JOIN friendships f_out ON (f_out.user_id = ? AND f_out.friend_id = u.id)
+                LEFT JOIN friendships f_in ON (f_in.user_id = u.id AND f_in.friend_id = ?)
                 LEFT JOIN blocks bk ON (bk.blocker_id = ? AND bk.blocked_id = u.id)
                 WHERE (u.email LIKE ? OR u.full_name LIKE ?) AND u.id != ?
                   AND NOT EXISTS (SELECT 1 FROM blocks bb WHERE bb.blocker_id = u.id AND bb.blocked_id = ?)
                 LIMIT 10
             `;
-            db.query(searchSql, [req.user.id, req.user.id, `%${esc(searchQuery)}%`, `%${esc(searchQuery)}%`, req.user.id, req.user.id], (err, users) => {
-                renderPage(users || []);
-            });
-        } else {
-            renderPage(null);
+            const likeTerm = `%${searchQuery}%`;
+            searchResults = await features.q(searchSql, [uid, uid, uid, likeTerm, likeTerm, uid, uid]);
         }
-    });
+
+        const pendingCount = incomingRequests.length;
+
+        res.send(`
+            <!DOCTYPE html>
+            <html lang="vi">
+            <head>
+                <meta charset="UTF-8">
+                <meta name="viewport" content="width=device-width, initial-scale=1.0">
+                <title>GreenChat - Quản lý Bạn bè & Kết bạn</title>
+                <script src="https://cdn.tailwindcss.com"></script>
+                ${features.themeHead(req.user)}
+                <link href="https://fonts.googleapis.com/css2?family=Segoe+UI:wght@400;600;700&display=swap" rel="stylesheet">
+                <style>
+                    body { font-family: 'Segoe UI', system-ui, -apple-system, sans-serif; background-color: #f0fdf4; }
+                </style>
+            </head>
+            <body class="h-screen flex overflow-hidden">
+
+                <!-- CỘT THANH ĐIỀU HƯỚNG BÊN TRÁI -->
+                <nav class="w-16 bg-emerald-700 flex flex-col items-center py-4 justify-between flex-shrink-0 z-30 shadow-md">
+                    <div class="flex flex-col items-center gap-5 w-full">
+                        <a href="/" class="w-11 h-11 rounded-2xl bg-white text-emerald-700 flex items-center justify-center font-bold text-2xl shadow-sm cursor-pointer" title="GreenChat">
+                            🌿
+                        </a>
+                        <a href="/" class="w-11 h-11 rounded-xl hover:bg-white/10 text-white/80 flex flex-col items-center justify-center text-sm transition-all" title="Tin nhắn">
+                            <span class="text-lg">💬</span>
+                            <span class="text-[9px] font-semibold">Chat</span>
+                        </a>
+                        <a href="/friends" class="relative w-11 h-11 rounded-xl bg-white/20 text-white flex flex-col items-center justify-center text-sm transition-all" title="Bạn bè">
+                            <span class="text-lg">👥</span>
+                            <span class="text-[9px] font-semibold">Bạn bè</span>
+                            <span id="nav-friends-badge" class="${pendingCount > 0 ? '' : 'hidden'} absolute -top-1 -right-1 bg-rose-500 text-white text-[9px] font-bold min-w-[16px] h-[16px] px-1 rounded-full flex items-center justify-center shadow-xs">${pendingCount > 99 ? '99+' : pendingCount}</span>
+                        </a>
+                        <a href="/settings" class="w-11 h-11 rounded-xl hover:bg-white/10 text-white/80 flex flex-col items-center justify-center text-sm transition-all" title="Cài đặt">
+                            <span class="text-lg">⚙️</span>
+                            <span class="text-[9px] font-semibold">Cài đặt</span>
+                        </a>
+                    </div>
+
+                    <div class="flex flex-col items-center gap-4">
+                        <span class="text-[9px] bg-white/20 text-white px-1.5 py-0.5 rounded font-mono">${APP_VERSION}</span>
+                        <a href="/logout" title="Đăng xuất" class="text-white/80 hover:text-white p-2 text-lg">
+                            🚪
+                        </a>
+                    </div>
+                </nav>
+
+                <!-- TOÀN BỘ NỘI DUNG TRANG BẠN BÈ -->
+                <div class="flex-1 flex flex-col overflow-y-auto">
+                    <div class="max-w-4xl w-full mx-auto p-6 space-y-6">
+
+                        <!-- Header thông tin -->
+                        <div class="bg-white p-5 rounded-2xl border border-emerald-100 shadow-xs flex items-center justify-between">
+                            <div class="flex items-center gap-3">
+                                <img src="${esc(req.user.avatar_url)}" class="w-12 h-12 rounded-full object-cover ring-2 ring-emerald-600">
+                                <div>
+                                    <h2 class="text-xl font-bold text-slate-800">Quản lý Bạn bè & Thêm bạn qua Gmail</h2>
+                                    <p class="text-xs text-slate-500">Đang đăng nhập: <b>${esc(req.user.full_name)}</b> (${esc(req.user.email)})</p>
+                                </div>
+                            </div>
+                            <a href="/" class="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs px-4 py-2.5 rounded-xl transition-colors shadow-sm flex items-center gap-1.5">
+                                💬 Mở khung Chat
+                            </a>
+                        </div>
+
+                        <div id="live-req-alert" class="hidden p-4 bg-sky-100 border border-sky-200 text-sky-800 font-bold text-xs rounded-xl shadow-xs flex items-center justify-between">
+                            <span>📩 Bạn vừa nhận được lời mời kết bạn mới!</span>
+                            <a href="/friends" class="bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 rounded-lg text-xs">Tải lại ngay</a>
+                        </div>
+
+                        ${alertMsg === 'request_sent' ? `
+                            <div class="p-4 bg-emerald-100 border border-emerald-200 text-emerald-800 font-bold text-xs rounded-xl shadow-xs">
+                                ✓ Đã gửi lời mời kết bạn! Hãy chờ người dùng này chấp nhận để trở thành bạn bè.
+                            </div>
+                        ` : ''}
+
+                        ${(alertMsg === 'accepted' || alertMsg === 'added') ? `
+                            <div class="p-4 bg-emerald-100 border border-emerald-200 text-emerald-800 font-bold text-xs rounded-xl shadow-xs">
+                                ✓ Đã chấp nhận lời mời kết bạn! Hai bạn hiện đã là bạn bè và có thể nhắn tin ngay.
+                            </div>
+                        ` : ''}
+
+                        ${alertMsg === 'declined' ? `
+                            <div class="p-4 bg-amber-100 border border-amber-200 text-amber-800 font-bold text-xs rounded-xl shadow-xs">
+                                ✓ Đã từ chối lời mời kết bạn.
+                            </div>
+                        ` : ''}
+
+                        ${alertMsg === 'canceled' ? `
+                            <div class="p-4 bg-amber-100 border border-amber-200 text-amber-800 font-bold text-xs rounded-xl shadow-xs">
+                                ✓ Đã thu hồi lời mời kết bạn.
+                            </div>
+                        ` : ''}
+
+                        ${alertMsg === 'already_friends' ? `
+                            <div class="p-4 bg-sky-100 border border-sky-200 text-sky-800 font-bold text-xs rounded-xl shadow-xs">
+                                Hai bạn đã là bạn bè từ trước.
+                            </div>
+                        ` : ''}
+
+                        ${alertMsg === 'removed' ? `
+                            <div class="p-4 bg-amber-100 border border-amber-200 text-amber-800 font-bold text-xs rounded-xl shadow-xs">
+                                ✓ Đã hủy kết bạn thành công.
+                            </div>
+                        ` : ''}
+
+                        ${alertMsg === 'blocked' ? `
+                            <div class="p-4 bg-amber-100 border border-amber-200 text-amber-800 font-bold text-xs rounded-xl shadow-xs">
+                                🚫 Đã chặn người dùng này (đồng thời hủy kết bạn).
+                            </div>
+                        ` : ''}
+
+                        ${alertMsg === 'unblocked' ? `
+                            <div class="p-4 bg-emerald-100 border border-emerald-200 text-emerald-800 font-bold text-xs rounded-xl shadow-xs">
+                                ✓ Đã bỏ chặn người dùng này.
+                            </div>
+                        ` : ''}
+
+                        ${alertMsg === 'cannot_add' ? `
+                            <div class="p-4 bg-rose-100 border border-rose-200 text-rose-800 font-bold text-xs rounded-xl shadow-xs">
+                                Không thể kết bạn với người này (bị chặn hoặc người này không nhận lời mời kết bạn).
+                            </div>
+                        ` : ''}
+
+                        ${alertMsg === 'cannot_message' ? `
+                            <div class="p-4 bg-rose-100 border border-rose-200 text-rose-800 font-bold text-xs rounded-xl shadow-xs">
+                                Không thể nhắn tin cho người này (bị chặn hoặc người này chỉ nhận tin nhắn từ bạn bè).
+                            </div>
+                        ` : ''}
+
+                        <!-- LỜI MỜI KẾT BẠN ĐANG CHỜ DUYỆT (NỔI BẬT KHI CÓ LỜI MỜI MỚI) -->
+                        <div class="bg-white p-6 rounded-2xl border ${pendingCount > 0 ? 'border-emerald-400 ring-2 ring-emerald-500/20' : 'border-emerald-100'} shadow-sm space-y-4">
+                            <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+                                <h3 class="text-sm font-bold text-emerald-800 uppercase tracking-wider flex items-center gap-2">
+                                    <span>📩</span> Lời mời kết bạn nhận được
+                                    <span class="${pendingCount > 0 ? 'bg-rose-500 text-white' : 'bg-slate-100 text-slate-600'} text-[11px] font-bold px-2 py-0.5 rounded-full">${pendingCount}</span>
+                                </h3>
+                            </div>
+
+                            ${pendingCount > 0 ? `
+                                <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                    ${incomingRequests.map(r => `
+                                        <div class="flex items-center justify-between p-3.5 bg-emerald-50/50 rounded-xl border border-emerald-200 shadow-2xs gap-2">
+                                            <div class="flex items-center gap-3 min-w-0">
+                                                <img src="${esc(r.avatar_url)}" class="w-11 h-11 rounded-full object-cover ring-2 ring-emerald-600 flex-shrink-0">
+                                                <div class="min-w-0">
+                                                    <span class="font-bold text-xs text-slate-800 block truncate">${esc(r.full_name)}</span>
+                                                    <span class="text-[11px] text-slate-500 block truncate">${esc(r.email)}</span>
+                                                    <span class="text-[10px] text-emerald-700 font-semibold">Muốn kết bạn với bạn</span>
+                                                </div>
+                                            </div>
+                                            <div class="flex items-center gap-1.5 flex-shrink-0">
+                                                <form method="POST" action="/friends/accept" class="m-0">
+                                                    <input type="hidden" name="friend_id" value="${r.id}">
+                                                    <button type="submit" class="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs px-3 py-1.5 rounded-lg shadow-2xs transition-colors cursor-pointer">
+                                                        ✓ Chấp nhận
+                                                    </button>
+                                                </form>
+                                                <form method="POST" action="/friends/decline" class="m-0">
+                                                    <input type="hidden" name="friend_id" value="${r.id}">
+                                                    <button type="submit" class="bg-slate-100 hover:bg-rose-50 text-slate-600 hover:text-rose-600 font-bold text-xs px-2.5 py-1.5 rounded-lg transition-colors cursor-pointer" title="Từ chối lời mời">
+                                                        ✕ Từ chối
+                                                    </button>
+                                                </form>
+                                            </div>
+                                        </div>
+                                    `).join('')}
+                                </div>
+                            ` : `
+                                <p class="text-xs text-slate-400 italic">Hiện chưa có lời mời kết bạn nào đang chờ bạn phê duyệt.</p>
+                            `}
+                        </div>
+
+                        <!-- KHUNG TÌM KIẾM BẠN BÈ QUA GMAIL -->
+                        <div class="bg-white p-6 rounded-2xl border border-emerald-100 shadow-sm space-y-4">
+                            <h3 class="text-sm font-bold text-emerald-800 uppercase tracking-wider flex items-center gap-2">
+                                <span>🔍</span> Tìm kiếm người dùng bằng Gmail
+                            </h3>
+
+                            <form method="GET" action="/friends" class="flex gap-2">
+                                <input type="text" name="search" value="${esc(searchQuery)}" 
+                                    placeholder="Nhập địa chỉ Gmail cần tìm (ví dụ: nhan@gmail.com hoặc dang.2006.qt@gmail.com)..." required
+                                    class="flex-1 text-sm px-4 py-3 bg-emerald-50/40 border border-emerald-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:bg-white text-slate-900 transition-all">
+                                <button type="submit" 
+                                    class="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm px-6 py-3 rounded-xl transition-colors shadow-sm cursor-pointer">
+                                    Tìm kiếm
+                                </button>
+                            </form>
+
+                            <!-- KẾT QUẢ TÌM KIẾM HIỆN RA TẠI ĐÂY -->
+                            <div class="pt-2">
+                                ${searchQuery ? (
+                                    searchResults && searchResults.length > 0 ? `
+                                        <div class="space-y-3">
+                                            <p class="text-xs text-slate-500 font-semibold">Kết quả tìm kiếm cho: <b>"${esc(searchQuery)}"</b> (${searchResults.length} người)</p>
+                                            ${searchResults.map(u => `
+                                                <div class="flex items-center justify-between p-4 bg-emerald-50/40 rounded-xl border border-emerald-200 shadow-2xs gap-2">
+                                                    <div class="flex items-center gap-3.5 min-w-0">
+                                                        <img src="${esc(u.avatar_url)}" class="w-12 h-12 rounded-full object-cover ring-2 ring-emerald-600 flex-shrink-0">
+                                                        <div class="min-w-0">
+                                                            <span class="font-bold text-sm text-slate-800 block truncate">${esc(u.full_name)}</span>
+                                                            <span class="text-xs text-slate-500 block truncate">${esc(u.email)}</span>
+                                                        </div>
+                                                    </div>
+                                                    <div class="flex items-center gap-2 flex-shrink-0">
+                                                        ${u.is_blocked ? `
+                                                            <span class="text-xs text-rose-700 font-bold bg-rose-100 px-3 py-1.5 rounded-xl">🚫 Đã chặn</span>
+                                                            <form method="POST" action="/blocks/remove" class="m-0">
+                                                                <input type="hidden" name="user_id" value="${u.id}">
+                                                                <input type="hidden" name="back" value="/friends?search=${encodeURIComponent(searchQuery)}">
+                                                                <button type="submit" class="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs px-4 py-2 rounded-xl transition-colors shadow-xs cursor-pointer">Bỏ chặn</button>
+                                                            </form>
+                                                        ` : `
+                                                            ${u.is_friend ? `
+                                                                <span class="text-xs text-emerald-700 font-bold bg-emerald-100 px-3 py-1.5 rounded-xl">
+                                                                    ✓ Đã là bạn bè
+                                                                </span>
+                                                            ` : u.is_pending_in ? `
+                                                                <form method="POST" action="/friends/accept" class="m-0">
+                                                                    <input type="hidden" name="friend_id" value="${u.id}">
+                                                                    <input type="hidden" name="search" value="${esc(searchQuery)}">
+                                                                    <button type="submit" class="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs px-3.5 py-2 rounded-xl transition-colors shadow-xs cursor-pointer">
+                                                                        ✓ Chấp nhận
+                                                                    </button>
+                                                                </form>
+                                                                <form method="POST" action="/friends/decline" class="m-0">
+                                                                    <input type="hidden" name="friend_id" value="${u.id}">
+                                                                    <input type="hidden" name="search" value="${esc(searchQuery)}">
+                                                                    <button type="submit" class="bg-slate-100 hover:bg-rose-50 text-slate-600 hover:text-rose-600 font-bold text-xs px-3 py-2 rounded-xl transition-colors cursor-pointer">
+                                                                        ✕ Từ chối
+                                                                    </button>
+                                                                </form>
+                                                            ` : u.is_pending_out ? `
+                                                                <span class="text-xs text-amber-800 font-bold bg-amber-100 px-3 py-1.5 rounded-xl">
+                                                                    ⏳ Đã gửi lời mời
+                                                                </span>
+                                                                <form method="POST" action="/friends/cancel" class="m-0">
+                                                                    <input type="hidden" name="friend_id" value="${u.id}">
+                                                                    <input type="hidden" name="search" value="${esc(searchQuery)}">
+                                                                    <button type="submit" class="bg-slate-100 hover:bg-rose-50 text-slate-600 hover:text-rose-600 font-bold text-xs px-3 py-2 rounded-xl transition-colors cursor-pointer" title="Thu hồi lời mời kết bạn">
+                                                                        Thu hồi
+                                                                    </button>
+                                                                </form>
+                                                            ` : u.who_can_add_friend === 'nobody' ? `
+                                                                <span class="text-xs text-slate-500 font-bold bg-slate-100 px-3 py-1.5 rounded-xl">Không nhận lời mời</span>
+                                                            ` : `
+                                                                <form method="POST" action="/friends/add" class="m-0">
+                                                                    <input type="hidden" name="friend_id" value="${u.id}">
+                                                                    <input type="hidden" name="search" value="${esc(searchQuery)}">
+                                                                    <button type="submit" class="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs px-4 py-2 rounded-xl transition-colors shadow-xs cursor-pointer">
+                                                                        ➕ Kết bạn
+                                                                    </button>
+                                                                </form>
+                                                            `}
+
+                                                            ${(u.is_friend || u.who_can_message !== 'friends') ? `
+                                                                <form method="POST" action="/chat/start" class="m-0">
+                                                                    <input type="hidden" name="user_id" value="${u.id}">
+                                                                    <button type="submit" class="bg-slate-800 hover:bg-slate-900 text-white font-bold text-xs px-4 py-2 rounded-xl transition-colors shadow-xs cursor-pointer">
+                                                                        💬 Nhắn tin
+                                                                    </button>
+                                                                </form>
+                                                            ` : ''}
+
+                                                            <form method="POST" action="/blocks/add" class="m-0" onsubmit="return confirm('Chặn người này?');">
+                                                                <input type="hidden" name="user_id" value="${u.id}">
+                                                                <input type="hidden" name="back" value="/friends?search=${encodeURIComponent(searchQuery)}">
+                                                                <button type="submit" class="text-rose-500 hover:bg-rose-50 text-xs px-2 py-2 rounded-xl font-semibold cursor-pointer" title="Chặn người này">🚫</button>
+                                                            </form>
+                                                        `}
+                                                    </div>
+                                                </div>
+                                            `).join('')}
+                                        </div>
+                                    ` : `
+                                        <div class="p-4 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-800">
+                                            Không tìm thấy tài khoản nào khớp với Gmail: <b>${esc(searchQuery)}</b>. Vui lòng kiểm tra lại chính tả!
+                                        </div>
+                                    `
+                                ) : `
+                                    <p class="text-xs text-slate-400 italic">Nhập Gmail vào ô trên và bấm Tìm kiếm để gửi lời mời kết bạn.</p>
+                                `}
+                            </div>
+                        </div>
+
+                        <!-- LỜI MỜI KẾT BẠN ĐÃ GỬI (HIỂN THỊ KHI CÓ LỜI MỜI ĐANG CHỜ) -->
+                        ${outgoingRequests && outgoingRequests.length > 0 ? `
+                            <div class="bg-white p-6 rounded-2xl border border-emerald-100 shadow-sm space-y-4">
+                                <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+                                    <h3 class="text-sm font-bold text-emerald-800 uppercase tracking-wider">
+                                        📤 Lời mời bạn đã gửi (${outgoingRequests.length})
+                                    </h3>
+                                </div>
+                                <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                    ${outgoingRequests.map(r => `
+                                        <div class="flex items-center justify-between p-3.5 bg-slate-50/70 rounded-xl border border-slate-200 gap-2">
+                                            <div class="flex items-center gap-3 min-w-0">
+                                                <img src="${esc(r.avatar_url)}" class="w-10 h-10 rounded-full object-cover ring-1 ring-emerald-500 flex-shrink-0">
+                                                <div class="min-w-0">
+                                                    <span class="font-bold text-xs text-slate-800 block truncate">${esc(r.full_name)}</span>
+                                                    <span class="text-[11px] text-slate-500 block truncate">${esc(r.email)}</span>
+                                                    <span class="text-[10px] text-amber-700 font-semibold">⏳ Đang chờ chấp nhận</span>
+                                                </div>
+                                            </div>
+                                            <form method="POST" action="/friends/cancel" class="m-0 flex-shrink-0">
+                                                <input type="hidden" name="friend_id" value="${r.id}">
+                                                <button type="submit" class="bg-white hover:bg-rose-50 border border-slate-200 text-slate-600 hover:text-rose-600 font-bold text-xs px-3 py-1.5 rounded-lg transition-colors cursor-pointer">
+                                                    Thu hồi
+                                                </button>
+                                            </form>
+                                        </div>
+                                    `).join('')}
+                                </div>
+                            </div>
+                        ` : ''}
+
+                        <!-- DANH SÁCH BẠN BÈ HIỆN TẠI -->
+                        <div class="bg-white p-6 rounded-2xl border border-emerald-100 shadow-sm space-y-4">
+                            <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+                                <h3 class="text-sm font-bold text-emerald-800 uppercase tracking-wider">
+                                    Danh sách bạn bè đã kết bạn (${friends ? friends.length : 0})
+                                </h3>
+                            </div>
+
+                            <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                ${friends && friends.length > 0 ? friends.map(f => `
+                                    <div class="flex items-center justify-between p-3.5 bg-emerald-50/30 rounded-xl border border-emerald-100">
+                                        <div class="flex items-center gap-3 min-w-0">
+                                            <img src="${esc(f.avatar_url)}" class="w-11 h-11 rounded-full object-cover ring-2 ring-emerald-600">
+                                            <div class="min-w-0">
+                                                <span class="font-bold text-xs text-slate-800 block truncate">${esc(f.full_name)}</span>
+                                                <span class="text-[11px] text-slate-500 block truncate">${esc(f.email)}</span>
+                                            </div>
+                                        </div>
+                                        <div class="flex items-center gap-2">
+                                            <form method="POST" action="/chat/start" class="m-0">
+                                                <input type="hidden" name="user_id" value="${f.id}">
+                                                <button type="submit" class="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs px-3 py-1.5 rounded-lg shadow-2xs transition-colors cursor-pointer">
+                                                    Nhắn tin
+                                                </button>
+                                            </form>
+                                            <form method="POST" action="/friends/remove" onsubmit="return confirm('Bạn có chắc muốn hủy kết bạn?');" class="m-0">
+                                                <input type="hidden" name="friend_id" value="${f.id}">
+                                                <button type="submit" class="text-rose-500 hover:bg-rose-50 text-xs px-2 py-1.5 rounded-lg font-semibold cursor-pointer" title="Hủy kết bạn">
+                                                    ✕
+                                                </button>
+                                            </form>
+                                            <form method="POST" action="/blocks/add" onsubmit="return confirm('Chặn người này? Hai bạn sẽ bị hủy kết bạn và không thể nhắn tin cho nhau.');" class="m-0">
+                                                <input type="hidden" name="user_id" value="${f.id}">
+                                                <input type="hidden" name="back" value="/friends">
+                                                <button type="submit" class="text-slate-400 hover:bg-rose-50 hover:text-rose-600 text-xs px-2 py-1.5 rounded-lg font-semibold cursor-pointer" title="Chặn người này">
+                                                    🚫
+                                                </button>
+                                            </form>
+                                        </div>
+                                    </div>
+                                `).join('') : `
+                                    <div class="col-span-2 text-center py-8 text-slate-400 text-xs">
+                                        Bạn chưa có bạn bè nào. Hãy sử dụng ô tìm kiếm ở trên để gửi lời mời kết bạn!
+                                    </div>
+                                `}
+                            </div>
+                        </div>
+
+                    </div>
+                </div>
+
+                <script>
+                    (function() {
+                        var initialPending = ${pendingCount};
+                        setInterval(function() {
+                            fetch('/api/unread').then(function(res) {
+                                var pf = parseInt(res.headers.get('X-Pending-Friends') || '0', 10);
+                                var badge = document.getElementById('nav-friends-badge');
+                                if (badge) {
+                                    if (pf > 0) {
+                                        badge.innerText = pf > 99 ? '99+' : pf;
+                                        badge.classList.remove('hidden');
+                                    } else {
+                                        badge.classList.add('hidden');
+                                    }
+                                }
+                                if (pf > initialPending) {
+                                    var alertBox = document.getElementById('live-req-alert');
+                                    if (alertBox) alertBox.classList.remove('hidden');
+                                }
+                            }).catch(function() {});
+                        }, 4000);
+                    })();
+                </script>
+            </body>
+            </html>
+        `);
+    } catch (err) {
+        console.error(err);
+        res.status(500).send('Lỗi máy chủ, vui lòng thử lại.');
+    }
 });
 
 // Helper: Tìm hoặc tạo cuộc trò chuyện 1-1
@@ -526,32 +708,132 @@ function getOrCreateDirectConversation(userId1, userId2, callback) {
     });
 }
 
-// Xử lý Thêm bạn (POST)
+function friendsRedirect(search, msg) {
+    const params = [];
+    if (search) params.push('search=' + encodeURIComponent(search));
+    if (msg) params.push('msg=' + encodeURIComponent(msg));
+    return '/friends' + (params.length ? '?' + params.join('&') : '');
+}
+
+// Xử lý Gửi lời mời kết bạn (POST) — cần đối phương chấp nhận mới trở thành bạn bè
 app.post('/friends/add', async (req, res) => {
     if (!req.user) return res.redirect('/login');
     const friendId = parseInt(req.body.friend_id);
-    const search = req.body.search || '';
+    const search = (req.body.search || '').trim();
+    const uid = req.user.id;
 
-    if (!friendId || friendId === req.user.id) {
+    if (!friendId || friendId === uid) {
         return res.redirect('/friends');
     }
 
     try {
-        // Bị chặn, hoặc người kia đặt "không ai được kết bạn"
-        if (!(await features.canAddFriend(req.user.id, friendId))) {
-            return res.redirect('/friends?search=' + encodeURIComponent(search) + '&msg=cannot_add');
+        if (!(await features.canAddFriend(uid, friendId))) {
+            return res.redirect(friendsRedirect(search, 'cannot_add'));
         }
-    } catch (e) {
-        return res.redirect('/friends');
-    }
 
-    const sql = 'INSERT IGNORE INTO friendships (user_id, friend_id) VALUES (?, ?), (?, ?)';
-    db.query(sql, [req.user.id, friendId, friendId, req.user.id], () => {
-        // Tự động tạo cuộc trò chuyện 1-1 để khi sang tab Chat có thể nhắn ngay!
-        getOrCreateDirectConversation(req.user.id, friendId, () => {
-            res.redirect('/friends?search=' + encodeURIComponent(search) + '&msg=added');
+        const existing = await features.q(
+            'SELECT user_id, friend_id, status FROM friendships WHERE (user_id = ? AND friend_id = ?) OR (user_id = ? AND friend_id = ?)',
+            [uid, friendId, friendId, uid]
+        );
+
+        if (existing.some(r => r.status === 'accepted')) {
+            return res.redirect(friendsRedirect(search, 'already_friends'));
+        }
+
+        // Nếu đối phương đã gửi lời mời cho mình trước đó -> tự động chấp nhận luôn
+        if (existing.some(r => r.user_id === friendId && r.friend_id === uid && r.status === 'pending')) {
+            await features.q("UPDATE friendships SET status = 'accepted' WHERE user_id = ? AND friend_id = ?", [friendId, uid]);
+            await features.q(
+                "INSERT INTO friendships (user_id, friend_id, status) VALUES (?, ?, 'accepted') ON DUPLICATE KEY UPDATE status = 'accepted'",
+                [uid, friendId]
+            );
+            return getOrCreateDirectConversation(uid, friendId, () => {
+                res.redirect(friendsRedirect(search, 'accepted'));
+            });
+        }
+
+        await features.q(
+            "INSERT IGNORE INTO friendships (user_id, friend_id, status) VALUES (?, ?, 'pending')",
+            [uid, friendId]
+        );
+        res.redirect(friendsRedirect(search, 'request_sent'));
+    } catch (e) {
+        console.error(e);
+        res.redirect('/friends');
+    }
+});
+
+// Xử lý Chấp nhận lời mời kết bạn (POST)
+app.post('/friends/accept', async (req, res) => {
+    if (!req.user) return res.redirect('/login');
+    const senderId = parseInt(req.body.friend_id);
+    const search = (req.body.search || '').trim();
+    const uid = req.user.id;
+
+    if (!senderId || senderId === uid) return res.redirect('/friends');
+
+    try {
+        if (await features.isBlockedEither(uid, senderId)) {
+            return res.redirect(friendsRedirect(search, 'cannot_add'));
+        }
+
+        const pending = await features.q(
+            "SELECT id FROM friendships WHERE user_id = ? AND friend_id = ? AND status = 'pending'",
+            [senderId, uid]
+        );
+        if (!pending.length) {
+            return res.redirect(friendsRedirect(search, ''));
+        }
+
+        await features.q("UPDATE friendships SET status = 'accepted' WHERE user_id = ? AND friend_id = ?", [senderId, uid]);
+        await features.q(
+            "INSERT INTO friendships (user_id, friend_id, status) VALUES (?, ?, 'accepted') ON DUPLICATE KEY UPDATE status = 'accepted'",
+            [uid, senderId]
+        );
+
+        getOrCreateDirectConversation(uid, senderId, () => {
+            res.redirect(friendsRedirect(search, 'accepted'));
         });
-    });
+    } catch (e) {
+        console.error(e);
+        res.redirect('/friends');
+    }
+});
+
+// Xử lý Từ chối lời mời kết bạn nhận được (POST)
+app.post('/friends/decline', async (req, res) => {
+    if (!req.user) return res.redirect('/login');
+    const senderId = parseInt(req.body.friend_id);
+    const search = (req.body.search || '').trim();
+    if (!senderId) return res.redirect('/friends');
+
+    try {
+        await features.q(
+            "DELETE FROM friendships WHERE user_id = ? AND friend_id = ? AND status = 'pending'",
+            [senderId, req.user.id]
+        );
+    } catch (e) {
+        console.error(e);
+    }
+    res.redirect(friendsRedirect(search, 'declined'));
+});
+
+// Xử lý Thu hồi lời mời kết bạn mình đã gửi (POST)
+app.post('/friends/cancel', async (req, res) => {
+    if (!req.user) return res.redirect('/login');
+    const receiverId = parseInt(req.body.friend_id);
+    const search = (req.body.search || '').trim();
+    if (!receiverId) return res.redirect('/friends');
+
+    try {
+        await features.q(
+            "DELETE FROM friendships WHERE user_id = ? AND friend_id = ? AND status = 'pending'",
+            [req.user.id, receiverId]
+        );
+    } catch (e) {
+        console.error(e);
+    }
+    res.redirect(friendsRedirect(search, 'canceled'));
 });
 
 // Xử lý Hủy kết bạn (POST)
@@ -611,7 +893,7 @@ app.post('/groups/create', async (req, res) => {
         if (wanted.length) {
             const rows = await features.q(
                 `SELECT f.friend_id FROM friendships f
-                 WHERE f.user_id = ? AND f.friend_id IN (?)
+                 WHERE f.user_id = ? AND f.status = 'accepted' AND f.friend_id IN (?)
                    AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.blocker_id = f.user_id AND b.blocked_id = f.friend_id)
                                                               OR (b.blocker_id = f.friend_id AND b.blocked_id = f.user_id))`,
                 [req.user.id, wanted]);
@@ -674,12 +956,12 @@ app.get('/', (req, res) => {
         ORDER BY cm.pinned DESC, COALESCE(last_message_time, c.created_at) DESC
     `;
 
-    // 2. Lấy danh sách bạn bè
+    // 2. Lấy danh sách bạn bè đã kết bạn
     const friendsSql = `
         SELECT u.id, u.email, u.full_name, u.avatar_url
         FROM friendships f
         JOIN users u ON f.friend_id = u.id
-        WHERE f.user_id = ?
+        WHERE f.user_id = ? AND f.status = 'accepted'
         ORDER BY u.full_name ASC
     `;
 
@@ -703,8 +985,11 @@ app.get('/', (req, res) => {
     (async () => {
         try {
             const uid = req.user.id;
-            const convList = await features.q(convSql, [uid, uid, uid, uid]);
-            const friendList = await features.q(friendsSql, [uid]);
+            const [convList, friendList, pendingFriendsCount] = await Promise.all([
+                features.q(convSql, [uid, uid, uid, uid]),
+                features.q(friendsSql, [uid]),
+                features.countPendingRequests(uid)
+            ]);
             const mainList = convList.filter(c => !c.archived);
 
             // Xác định conversation đang kích hoạt
@@ -726,7 +1011,7 @@ app.get('/', (req, res) => {
                 }
                 await features.markRead(uid, activeConv.id);
             }
-            renderChatPage(convList, friendList, activeConv, initialMsgs, { meta, groupMembers });
+            renderChatPage(convList, friendList, activeConv, initialMsgs, { meta, groupMembers, pendingFriendsCount });
         } catch (err) {
             console.error(err);
             res.status(500).send('Lỗi máy chủ, vui lòng thử lại.');
@@ -737,6 +1022,7 @@ app.get('/', (req, res) => {
         extra = extra || {};
         const meta = extra.meta || null;
         const groupMembers = extra.groupMembers || [];
+        const pendingFriendsCount = extra.pendingFriendsCount || 0;
         const mainConvs = conversations.filter(c => !c.archived);
         const archivedConvs = conversations.filter(c => c.archived);
         const activeConvId = activeConv ? activeConv.id : 0;
@@ -785,9 +1071,10 @@ app.get('/', (req, res) => {
                             <span class="text-[9px] font-semibold">Chat</span>
                         </a>
                         <!-- Nút Bạn bè -->
-                        <a href="/friends" class="w-11 h-11 rounded-xl hover:bg-white/10 text-white/80 flex flex-col items-center justify-center text-sm transition-all" title="Bạn bè & Kết bạn">
+                        <a href="/friends" class="relative w-11 h-11 rounded-xl hover:bg-white/10 text-white/80 flex flex-col items-center justify-center text-sm transition-all" title="Bạn bè & Kết bạn">
                             <span class="text-lg">👥</span>
                             <span class="text-[9px] font-semibold">Bạn bè</span>
+                            <span id="nav-friends-badge" class="${pendingFriendsCount > 0 ? '' : 'hidden'} absolute -top-1 -right-1 bg-rose-500 text-white text-[9px] font-bold min-w-[16px] h-[16px] px-1 rounded-full flex items-center justify-center shadow-xs">${pendingFriendsCount > 99 ? '99+' : pendingFriendsCount}</span>
                         </a>
                         <a href="/settings" class="w-11 h-11 rounded-xl hover:bg-white/10 text-white/80 flex flex-col items-center justify-center text-sm transition-all" title="Cài đặt">
                             <span class="text-lg">⚙️</span>
@@ -818,6 +1105,12 @@ app.get('/', (req, res) => {
                             + Thêm bạn
                         </a>
                     </div>
+
+                    <!-- Thông báo lời mời kết bạn mới -->
+                    <a href="/friends" id="pending-friends-banner" class="${pendingFriendsCount > 0 ? '' : 'hidden'} mx-2.5 mt-2 p-2.5 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-xl flex items-center justify-between text-xs text-amber-800 transition-colors shadow-2xs">
+                        <span class="font-semibold">📩 <b id="pending-friends-count">${pendingFriendsCount}</b> lời mời kết bạn mới</span>
+                        <span class="font-bold text-emerald-700">Xem →</span>
+                    </a>
 
                     <!-- Conversation Header Action -->
                     <div class="p-2.5 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
@@ -1070,6 +1363,7 @@ app.get('/', (req, res) => {
                     var knownLatest = null;
                     var hiddenCount = 0;
                     var lastUnreadTotal = 0;
+                    var lastPendingFriends = ${pendingFriendsCount};
                     var lastRenderKey = '';
                     var audioCtx = null;
 
@@ -1134,9 +1428,34 @@ app.get('/', (req, res) => {
                         }
                     });
 
+                    function updateFriendBadges(pf) {
+                        var navBadge = document.getElementById('nav-friends-badge');
+                        if (navBadge) {
+                            if (pf > 0) {
+                                navBadge.innerText = pf > 99 ? '99+' : pf;
+                                navBadge.classList.remove('hidden');
+                            } else {
+                                navBadge.classList.add('hidden');
+                            }
+                        }
+                        var banner = document.getElementById('pending-friends-banner');
+                        var cnt = document.getElementById('pending-friends-count');
+                        if (cnt) cnt.innerText = pf;
+                        if (banner) {
+                            if (pf > 0) banner.classList.remove('hidden');
+                            else banner.classList.add('hidden');
+                        }
+                        if (pf > lastPendingFriends && soundEnabled) playBeep();
+                        lastPendingFriends = pf;
+                    }
+
                     function pollUnread() {
                         fetch('/api/unread')
-                            .then(function(res) { return res.json(); })
+                            .then(function(res) {
+                                var pf = parseInt(res.headers.get('X-Pending-Friends') || '0', 10);
+                                updateFriendBadges(isNaN(pf) ? 0 : pf);
+                                return res.json();
+                            })
                             .then(function(items) {
                                 if (!items || !items.length) { lastUnreadTotal = 0; updateTitle(); if (knownLatest === null) knownLatest = {}; return; }
                                 var first = (knownLatest === null);

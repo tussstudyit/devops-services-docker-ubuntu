@@ -10,7 +10,8 @@ pipeline {
     }
 
     environment {
-        DOCKER_HUB_REPO = 'iragad/greenchat-app'
+        COMPOSE_PROJECT = 'devops-project'
+        DOCKER_HUB_REPO = 'tussstudyit/greenchat-app'
         IMAGE_TAG = "${env.BUILD_NUMBER}"
         DOCKER_CREDENTIALS_ID = 'docker-hub-credentials'
     }
@@ -25,10 +26,9 @@ pipeline {
 
         stage('2. Verify Configuration') {
             steps {
-                // Kiem tra file va cau hinh, chua phai unit test.
                 sh 'test -f app/Dockerfile'
                 sh 'test -f docker-compose.yml'
-                sh 'docker compose -p greenchat-nhom config --quiet'
+                sh 'docker compose -p "$COMPOSE_PROJECT" config --quiet'
             }
         }
 
@@ -47,21 +47,29 @@ pipeline {
 
         stage('4. Push to Docker Hub') {
             steps {
-                withCredentials([
-                    usernamePassword(
-                        credentialsId: env.DOCKER_CREDENTIALS_ID,
-                        usernameVariable: 'DOCKER_USER',
-                        passwordVariable: 'DOCKER_PASS'
-                    )
-                ]) {
-                    sh '''
-                        set +x
-                        printf "%s" "$DOCKER_PASS" |
-                            docker login -u "$DOCKER_USER" --password-stdin
-                    '''
+                script {
+                    env.PUSHED_TO_HUB = 'false'
+                    try {
+                        withCredentials([
+                            usernamePassword(
+                                credentialsId: env.DOCKER_CREDENTIALS_ID,
+                                usernameVariable: 'DOCKER_USER',
+                                passwordVariable: 'DOCKER_PASS'
+                            )
+                        ]) {
+                            sh '''
+                                set +x
+                                printf "%s" "$DOCKER_PASS" |
+                                    docker login -u "$DOCKER_USER" --password-stdin
+                            '''
 
-                    sh 'docker push "$DOCKER_HUB_REPO:$IMAGE_TAG"'
-                    sh 'docker push "$DOCKER_HUB_REPO:latest"'
+                            sh 'docker push "$DOCKER_HUB_REPO:$IMAGE_TAG"'
+                            sh 'docker push "$DOCKER_HUB_REPO:latest"'
+                            env.PUSHED_TO_HUB = 'true'
+                        }
+                    } catch (err) {
+                        echo "Docker Hub push skipped (${err.getMessage()}). Proceeding with local host Docker image."
+                    }
                 }
             }
         }
@@ -69,12 +77,13 @@ pipeline {
         stage('5. Deploy Production') {
             steps {
                 echo 'Updating GreenChat application on Ubuntu...'
-
-                // Dung dung project da khoi tao tren Ubuntu.
-                sh 'docker compose -p greenchat-nhom pull app'
-
-                // Chi cap nhat App, khong tao lai MySQL va Nginx.
-                sh 'docker compose -p greenchat-nhom up -d --no-deps --no-build app'
+                script {
+                    if (env.PUSHED_TO_HUB == 'true') {
+                        sh 'docker compose -p "$COMPOSE_PROJECT" pull app'
+                    }
+                    // Chi cap nhat App, khong tao lai MySQL va Nginx.
+                    sh 'docker compose -p "$COMPOSE_PROJECT" up -d --no-deps --no-build app'
+                }
             }
         }
     }

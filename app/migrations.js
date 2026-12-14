@@ -48,7 +48,9 @@ const TABLE_MIGRATIONS = [
         UNIQUE KEY unique_block (blocker_id, blocked_id),
         FOREIGN KEY (blocker_id) REFERENCES users(id) ON DELETE CASCADE,
         FOREIGN KEY (blocked_id) REFERENCES users(id) ON DELETE CASCADE
-    ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`
+    ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`,
+    "UPDATE friendships SET status = 'accepted' WHERE status IS NULL",
+    "ALTER TABLE friendships MODIFY COLUMN status ENUM('pending', 'accepted') NOT NULL DEFAULT 'pending'"
 ];
 
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));

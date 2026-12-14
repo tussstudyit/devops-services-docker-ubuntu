@@ -109,7 +109,7 @@ module.exports = function (app, db, opts = {}) {
                         cmo.last_read_message_id AS last_read,
                         (SELECT COUNT(*) FROM blocks WHERE blocker_id = ? AND blocked_id = u.id) AS blocked_by_me,
                         (SELECT COUNT(*) FROM blocks WHERE blocker_id = u.id AND blocked_id = ?) AS blocked_me,
-                        (SELECT COUNT(*) FROM friendships WHERE user_id = ? AND friend_id = u.id) AS is_friend
+                        (SELECT COUNT(*) FROM friendships WHERE user_id = ? AND friend_id = u.id AND status = 'accepted') AS is_friend
                  FROM conversation_members cmo
                  JOIN users u ON u.id = cmo.user_id
                  WHERE cmo.conversation_id = ? AND cmo.user_id != ? LIMIT 1`,
@@ -179,10 +179,22 @@ module.exports = function (app, db, opts = {}) {
         const t = await q('SELECT who_can_message FROM users WHERE id = ?', [targetId]);
         if (!t.length) return false;
         if (t[0].who_can_message === 'friends') {
-            const f = await q('SELECT COUNT(*) AS n FROM friendships WHERE user_id = ? AND friend_id = ?', [me, targetId]);
+            const f = await q("SELECT COUNT(*) AS n FROM friendships WHERE user_id = ? AND friend_id = ? AND status = 'accepted'", [me, targetId]);
             return Number(f[0].n) > 0;
         }
         return true;
+    }
+
+    async function countPendingRequests(userId) {
+        const r = await q(
+            `SELECT COUNT(*) AS n FROM friendships f
+             WHERE f.friend_id = ? AND f.status = 'pending'
+               AND NOT EXISTS (SELECT 1 FROM blocks b
+                               WHERE (b.blocker_id = ? AND b.blocked_id = f.user_id)
+                                  OR (b.blocker_id = f.user_id AND b.blocked_id = ?))`,
+            [userId, userId, userId]
+        );
+        return Number(r[0] && r[0].n) || 0;
     }
 
     async function canAddFriend(me, targetId) {
@@ -392,11 +404,13 @@ module.exports = function (app, db, opts = {}) {
         if (!req.user) return res.redirect('/login');
         const u = req.user;
         let blocked = [];
+        let pendingFriendsCount = 0;
         try {
             blocked = await q(
                 `SELECT usr.id, usr.full_name, usr.email, usr.avatar_url
                  FROM blocks b JOIN users usr ON usr.id = b.blocked_id
                  WHERE b.blocker_id = ? ORDER BY b.created_at DESC`, [u.id]);
+            pendingFriendsCount = await countPendingRequests(u.id);
         } catch (e) { /* hiển thị danh sách trống */ }
 
         const sel = (cond) => (cond ? 'selected' : '');
@@ -434,8 +448,9 @@ module.exports = function (app, db, opts = {}) {
                         <a href="/" class="w-11 h-11 rounded-xl hover:bg-white/10 text-white/80 flex flex-col items-center justify-center text-sm transition-all" title="Tin nhắn">
                             <span class="text-lg">💬</span><span class="text-[9px] font-semibold">Chat</span>
                         </a>
-                        <a href="/friends" class="w-11 h-11 rounded-xl hover:bg-white/10 text-white/80 flex flex-col items-center justify-center text-sm transition-all" title="Bạn bè">
+                        <a href="/friends" class="relative w-11 h-11 rounded-xl hover:bg-white/10 text-white/80 flex flex-col items-center justify-center text-sm transition-all" title="Bạn bè">
                             <span class="text-lg">👥</span><span class="text-[9px] font-semibold">Bạn bè</span>
+                            ${pendingFriendsCount > 0 ? `<span class="absolute -top-1 -right-1 bg-rose-500 text-white text-[9px] font-bold min-w-[16px] h-[16px] px-1 rounded-full flex items-center justify-center shadow-xs">${pendingFriendsCount > 99 ? '99+' : pendingFriendsCount}</span>` : ''}
                         </a>
                         <a href="/settings" class="w-11 h-11 rounded-xl bg-white/20 text-white flex flex-col items-center justify-center text-sm transition-all" title="Cài đặt">
                             <span class="text-lg">⚙️</span><span class="text-[9px] font-semibold">Cài đặt</span>
@@ -617,8 +632,8 @@ module.exports = function (app, db, opts = {}) {
             const ids = toIdList(req.body.user_ids).filter(id => id !== req.user.id);
             if (!ids.length) return res.redirect(groupBack(meta.id, 'nothing_selected'));
 
-            // Chỉ cho phép thêm bạn bè của admin, và không bị chặn
-            const friends = await q('SELECT friend_id FROM friendships WHERE user_id = ? AND friend_id IN (?)', [req.user.id, ids]);
+            // Chỉ cho phép thêm bạn bè đã kết bạn của admin, và không bị chặn
+            const friends = await q("SELECT friend_id FROM friendships WHERE user_id = ? AND status = 'accepted' AND friend_id IN (?)", [req.user.id, ids]);
             const blocks = await q(
                 'SELECT blocker_id, blocked_id FROM blocks WHERE (blocker_id = ? AND blocked_id IN (?)) OR (blocked_id = ? AND blocker_id IN (?))',
                 [req.user.id, ids, req.user.id, ids]);
@@ -712,6 +727,8 @@ module.exports = function (app, db, opts = {}) {
                           WHERE m.conversation_id = cm.conversation_id AND m.sender_id != ?
                             AND m.sender_id NOT IN (SELECT blocked_id FROM blocks WHERE blocker_id = ?)) AS latest_id
                  FROM conversation_members cm WHERE cm.user_id = ?`, [uid, uid, uid, uid, uid]);
+            const pendingFriends = await countPendingRequests(uid);
+            res.setHeader('X-Pending-Friends', String(pendingFriends));
             res.json(rows.map(r => ({
                 conversation_id: r.conversation_id,
                 muted: !!r.muted,
@@ -726,7 +743,7 @@ module.exports = function (app, db, opts = {}) {
     // ---------- Xuất các hàm dùng chung cho server.js ----------
     return {
         q, esc, themeHead, noticeHtml, getConvMeta, presenceInfo, markRead, sendMessage,
-        canStartDirect, canAddFriend, isBlockedEither,
+        canStartDirect, canAddFriend, isBlockedEither, countPendingRequests,
         renderConvItem, renderHeaderActions, renderSendBlocked, renderGroupModal
     };
 };
