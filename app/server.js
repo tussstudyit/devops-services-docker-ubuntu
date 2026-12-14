@@ -1,6 +1,5 @@
 const express = require('express');
 const mysql = require('mysql2');
-const os = require('os');
 
 const app = express();
 app.use(express.urlencoded({ extended: true }));
@@ -1196,7 +1195,6 @@ app.get('/', (req, res) => {
                             </div>
                             <div class="flex items-center gap-3">
                                 ${headerActions}
-                                <span class="text-xs text-slate-400 font-mono">host: ${os.hostname().slice(0, 8)}</span>
                             </div>
                         </div>
 
@@ -1284,7 +1282,6 @@ app.get('/', (req, res) => {
                         <!-- Zero State khi chưa có conversation nào -->
                         <div class="h-14 bg-white border-b border-emerald-100 px-5 flex items-center justify-between flex-shrink-0 shadow-xs">
                             <h3 class="font-bold text-sm text-slate-800">GreenChat</h3>
-                            <span class="text-xs text-slate-400 font-mono">host: ${os.hostname().slice(0, 8)}</span>
                         </div>
 
                         <div class="flex-1 flex flex-col items-center justify-center p-6 text-center space-y-4">
